@@ -462,6 +462,13 @@ namespace Typeset
 
 	const Glyph* Font::Find(char32_t a_code) const
 	{
+		if (read) {
+			const auto [at, fresh] = letters.try_emplace(a_code);
+			if (Glyph glyph; fresh && read(a_code, glyph)) {
+				at->second = std::move(glyph);
+			}
+			return at->second ? &*at->second : nullptr;
+		}
 		const auto found = codes.find(a_code);
 		if (found == codes.end()) {
 			return nullptr;

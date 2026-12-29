@@ -11,6 +11,7 @@
 
 #include "AnimFiles.h"
 #include "Hints.h"
+#include "Lang.h"
 #include "Reader.h"
 #include "Settings.h"
 
@@ -19,31 +20,84 @@ namespace Menu
 	namespace
 	{
 		using namespace ImGuiMCP;
+		using Lang::T;
 
 		constexpr auto  kSection = "Crimson Books";
 		constexpr auto  kPage = "Settings";
 		constexpr float kWidth = 240.0f;
+
+		std::string pageShown;  // the page's name in the sidebar now (it follows the language)
+
+		// translated label with a fixed ImGui id (it must not change with the language)
+		std::string Id(const char* a_english)
+		{
+			return std::format("{}###{}", T(a_english), a_english);
+		}
 
 		void Hint(const char* a_text)
 		{
 			SameLine();
 			TextDisabled("(?)");
 			if (IsItemHovered()) {
-				SetTooltip("%s", a_text);
+				SetTooltip("%s", T(a_text));
 			}
 		}
 
 		void Heading(const char* a_text)
 		{
-			SeparatorText(a_text);
+			SeparatorText(T(a_text));
 		}
 
 		void Slider(const char* a_text, float& a_value, float a_min, float a_max, const char* a_format, const char* a_hint = nullptr)
 		{
 			SetNextItemWidth(kWidth);
-			SliderFloat(a_text, &a_value, a_min, a_max, a_format);
+			SliderFloat(Id(a_text).c_str(), &a_value, a_min, a_max, a_format);
 			if (a_hint) {
 				Hint(a_hint);
+			}
+		}
+
+		// ---- the language
+
+		void RenamePage()
+		{
+			// SKSE Menu Framework 3.8 renames sidebar entries (not in the API header)
+			using RenameSection = bool (*)(const char* a_path, const char* a_newName);
+			static const auto rename = SKSEMenuFramework::Model::Internal::GetFunction<RenameSection>("RenameSection");
+			const std::string wanted = T(kPage);
+			if (rename && wanted != pageShown && rename(std::format("{}/{}", kSection, pageShown).c_str(), wanted.c_str())) {
+				pageShown = wanted;
+			}
+		}
+
+		void LanguagePicker(Settings::Values& a_s)
+		{
+			const auto before = a_s.language;
+			SetNextItemWidth(kWidth);
+			if (BeginCombo(Id("Language").c_str(), a_s.language == "auto" ? T("Same as the game") : Lang::Current().name)) {
+				if (Selectable(Id("Same as the game").c_str(), a_s.language == "auto")) {
+					a_s.language = "auto";
+				}
+				for (const auto& language : Lang::All()) {
+					if (Selectable(language.name, a_s.language == language.id)) {
+						a_s.language = language.id;
+					}
+				}
+				EndCombo();
+			}
+			if (a_s.language != before) {
+				Lang::Set(a_s.language);
+				RenamePage();
+			}
+			// without the right glyphs the framework draws "?" for every letter, so this is also shown in English
+			if (const auto glyphs = Lang::Current().glyphs) {
+				constexpr auto kGlyphHint = "If you see ? instead of letters: in SKSE Menu Framework open Options > Open Settings and set Character Glyphs to {}.";
+				const auto     filled = [&](std::string a_text) {
+                    const auto at = a_text.find("{}");
+                    return at != std::string::npos ? a_text.replace(at, 2, glyphs) : a_text;
+				};
+				TextWrapped("%s", filled(T(kGlyphHint)).c_str());
+				TextDisabled("%s", filled(kGlyphHint).c_str());
 			}
 		}
 
@@ -54,28 +108,30 @@ namespace Menu
 			std::scoped_lock guard(Settings::Lock());
 			auto&            s = Settings::Get();
 
-			Checkbox("Enabled", &s.enabled);
+			LanguagePicker(s);
+			Spacing();
+			Checkbox(Id("Enabled").c_str(), &s.enabled);
 			Hint("Books and notes are taken out and read in your hands while the world goes on, the game's own book menu never opens. Off: the game's own paused book menu. It also opens while you sneak, swim or ride.");
 			BeginDisabled(!s.enabled);
 
 			Heading("What is read in the hands");
-			Checkbox("Books", &s.books);
-			Checkbox("Notes, letters and treasure maps", &s.notes);
-			Checkbox("From the inventory too", &s.fromInventory);
+			Checkbox(Id("Books").c_str(), &s.books);
+			Checkbox(Id("Notes, letters and treasure maps").c_str(), &s.notes);
+			Checkbox(Id("From the inventory too").c_str(), &s.fromInventory);
 			Hint("Reading from the inventory closes it and the item is taken out in the world. Off: the inventory reads it the usual way.");
 			BeginDisabled(!s.fromInventory);
-			Checkbox("Back to the inventory afterwards", &s.backToInventory);
+			Checkbox(Id("Back to the inventory afterwards").c_str(), &s.backToInventory);
 			EndDisabled();
-			Checkbox("Hide everything else on the screen", &s.hideHud);
+			Checkbox(Id("Hide everything else on the screen").c_str(), &s.hideHud);
 			Hint("The HUD and other mods' widgets are gone while you read, only the key hints of this mod stay. When a quest starts or moves on, they are back until it was shown.");
-			Checkbox("Turn notes over for the next page", &s.flipNotes);
+			Checkbox(Id("Turn notes over for the next page").c_str(), &s.flipNotes);
 			Hint("The next page of a letter is on its other side: the hands turn it over.");
 
 			Heading("While reading");
 			Slider("Look around", s.lookAround, 0.0f, 1.5f, "%.2fx", "How far the camera goes with the mouse or the right stick. 0: it stays where it is.");
-			Checkbox("Camera over the left shoulder", &s.leftShoulder);
+			Checkbox(Id("Camera over the left shoulder").c_str(), &s.leftShoulder);
 			Hint("In 3rd person. The same as the sneak key while you read. It is remembered.");
-			Checkbox("Show the keys on the screen", &s.showHints);
+			Checkbox(Id("Show the keys on the screen").c_str(), &s.showHints);
 			Hint("With the key icons of the mod ImGui Icons, or of the interface mod that replaces them. Without it: plain keys.");
 			BeginDisabled(!s.showHints);
 			Slider("Height of the keys", s.hintHeight, 0.05f, 0.98f, "%.2f", "0.5 is the middle of the screen, 0.98 the bottom.");
@@ -83,35 +139,37 @@ namespace Menu
 			EndDisabled();
 
 			Heading("The hands");
-			Checkbox("Hold letters in the left hand", &s.leftHand);
+			Checkbox(Id("Hold letters in the left hand").c_str(), &s.leftHand);
 			Hint("The same as the change grip key while you read a letter. It is remembered.");
 			Slider("Animation speed", s.animationSpeed, 0.3f, 3.0f, "%.2fx", "How fast the hands take things out, open them and put them away.");
 
 			Heading("Attacked while reading");
-			Checkbox("Drop it when hit", &s.dropWhenHit);
+			Checkbox(Id("Drop it when hit").c_str(), &s.dropWhenHit);
 			Hint("A blow, an arrow or anything else that takes health makes the book or note fall to the ground (quest items stay in the inventory) and the hands are free to fight.");
 			BeginDisabled(!s.dropWhenHit);
-			Checkbox("Ready the hands", &s.readyWeapons);
+			Checkbox(Id("Ready the hands").c_str(), &s.readyWeapons);
 			Hint("After the drop the weapons come out, or the fists if nothing is equipped.");
 			EndDisabled();
 
 			EndDisabled();
 
 			Heading("Troubleshooting");
-			if (Button("Read the animation files again")) {
+			if (Button(Id("Read the animation files again").c_str())) {
 				Reader::ReadAnimations();
 			}
 			Hint("After you changed them in Blender: Data\\SKSE\\Plugins\\CrimsonBooks\\Animations (the README there tells how).");
 			if (const auto problem = AnimFiles::Problem(); !problem.empty()) {
 				TextWrapped("%s", problem.c_str());
 			}
-			Checkbox("Detailed log", &s.debugLog);
+			Checkbox(Id("Detailed log").c_str(), &s.debugLog);
 			Hint("More lines in Documents\\My Games\\Skyrim Special Edition\\SKSE\\CrimsonBooks.log.");
 			if (const auto problem = Pages::Problem(); !problem.empty()) {
-				TextWrapped("%s", problem.c_str());
+				TextWrapped("%s", T(problem.c_str()));
 			}
-			if (Button("Reset to defaults")) {
+			if (Button(Id("Reset to defaults").c_str())) {
+				const auto language = s.language;
 				s = Settings::Values{};
+				s.language = language;  // the language stays
 			}
 		}
 
@@ -144,12 +202,14 @@ namespace Menu
 
 	void Register()
 	{
+		Lang::Set(Settings::Copy().language);  // the key hints need it too
 		if (!SKSEMenuFramework::IsInstalled() || !GetMenuFrameworkModule()) {
 			logs::info("SKSE Menu Framework is not installed: no menu (defaults are used, {} still works)", Settings::Path().filename().string());
 			return;
 		}
 		SKSEMenuFramework::SetSection(kSection);
-		SKSEMenuFramework::AddSectionItem(kPage, RenderSettings);
+		pageShown = T(kPage);
+		SKSEMenuFramework::AddSectionItem(pageShown.c_str(), RenderSettings);
 		SKSEMenuFramework::AddHudElement(RenderHints);
 		SKSEMenuFramework::AddEvent(OnFrameworkEvent, 0.0f);
 		logs::info("SKSE Menu Framework {} found, page added", SKSEMenuFramework::GetMenuFrameworkVersion());

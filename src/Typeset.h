@@ -42,6 +42,9 @@ namespace Typeset
 		float       ascent{ 1.0f };
 		float       descent{ 0.25f };
 
+		// a font that isn't out of a .swf: gives a character's glyph (false: it has none)
+		std::function<bool(char32_t, Glyph&)> read;
+
 		const Glyph* Find(char32_t a_code) const;
 
 	private:
@@ -53,6 +56,7 @@ namespace Typeset
 		std::vector<float>                          advances;
 		std::unordered_map<char32_t, std::uint32_t> codes;
 		mutable std::unordered_map<std::uint32_t, Glyph> glyphs;  // read when first used
+		mutable std::unordered_map<char32_t, std::optional<Glyph>> letters;  // ... of a font with read
 	};
 
 	// a character drawn: some other font may have it where the wanted one doesn't

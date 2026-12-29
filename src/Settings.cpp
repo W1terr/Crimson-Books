@@ -43,6 +43,7 @@ namespace Settings
 			a_fn("hintSize", a_v.hintSize);
 			a_fn("dropWhenHit", a_v.dropWhenHit);
 			a_fn("readyWeapons", a_v.readyWeapons);
+			a_fn("language", a_v.language);
 			a_fn("debugLog", a_v.debugLog);
 		}
 

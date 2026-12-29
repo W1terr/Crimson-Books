@@ -1,5 +1,8 @@
 #include "Pages.h"
 
+#include "Lang.h"
+#include "SystemFont.h"
+
 #include "Picture.h"
 #include "Strips.h"
 #include "Typeset.h"
@@ -70,6 +73,7 @@ namespace Pages
 		std::vector<std::pair<Gpu, int>>  old;
 		Gpu                               stripGpu;
 		std::vector<Hint>                 hintsAsked;
+		const char*                       hintLanguage = nullptr;
 		float                             hintSize{ 0.0f };
 		int                               hintWidth{ 0 };
 		std::uint64_t                     frame{ 0 };
@@ -346,7 +350,8 @@ namespace Pages
 		void DrawHints(const std::vector<Hint>& a_hints, float a_size, int a_width)
 		{
 			Done       done;
-			const auto canvas = Strips::Draw(fonts, a_hints, KeyIcon, a_size, a_width);
+			const auto canvas = Strips::Draw(fonts, a_hints, KeyIcon, a_size, a_width,
+				[](const std::string& a_text) { return std::string(Lang::T(a_text.c_str())); }, SystemFont::Get(Lang::Current().id));
 			if (canvas.width > 0) {
 				done.gpu = Upload(canvas, false, false);
 				done.width = canvas.width;
@@ -521,12 +526,13 @@ namespace Pages
 
 	void SetHints(const std::vector<Hint>& a_hints, float a_size, int a_width)
 	{
-		if (a_hints == hintsAsked && a_size == hintSize && a_width == hintWidth) {
+		if (a_hints == hintsAsked && a_size == hintSize && a_width == hintWidth && hintLanguage == Lang::Current().id) {
 			return;
 		}
 		hintsAsked = a_hints;
 		hintSize = a_size;
 		hintWidth = a_width;
+		hintLanguage = Lang::Current().id;
 		Push([a_hints, a_size, a_width] { DrawHints(a_hints, a_size, a_width); }, true);
 	}
 

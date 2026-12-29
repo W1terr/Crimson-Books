@@ -33,6 +33,8 @@ namespace Settings
 		bool dropWhenHit{ true };
 		bool readyWeapons{ true };
 
+		std::string language{ "auto" };  // Lang ids, "auto" = the game's
+
 		bool debugLog{ false };
 
 		bool operator==(const Values&) const = default;

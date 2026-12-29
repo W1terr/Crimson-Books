@@ -32,6 +32,7 @@ target("CrimsonBooks")
     add_headerfiles("src/**.h")
     add_includedirs("src")
     set_pcxxheader("src/pch.h")
+    add_syslinks("gdi32")  -- SystemFont.cpp
 
     -- third party: SKSE Menu Framework API (header only)
     add_headerfiles("lib/SKSEMenuFramework/*.h")

@@ -24,6 +24,11 @@ namespace Strips
 	// the key's icon by its file name, or nullptr
 	using FindIcon = std::function<std::shared_ptr<const Picture::Image>(const std::string&)>;
 
-	// one picture, a_size pixels the letters' height, broken into lines at a_width (empty: no width)
-	Typeset::Canvas Draw(const Typeset::Fonts& a_fonts, const std::vector<Hint>& a_hints, const FindIcon& a_icon, float a_size, int a_width);
+	// a text in the language of the menu
+	using Translate = std::function<std::string(const std::string&)>;
+
+	// One picture, a_size pixels the letters' height, broken into lines at a_width (empty: no width). Where the game's font lacks
+	// letters of the language, all of it is written in a_other; can't that either, it stays in English.
+	Typeset::Canvas Draw(const Typeset::Fonts& a_fonts, const std::vector<Hint>& a_hints, const FindIcon& a_icon, float a_size, int a_width,
+		const Translate& a_translate = {}, const Typeset::Font* a_other = nullptr);
 }

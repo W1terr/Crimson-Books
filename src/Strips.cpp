@@ -25,15 +25,33 @@ namespace Strips
 		}
 	}
 
-	Typeset::Canvas Draw(const Typeset::Fonts& a_fonts, const std::vector<Hint>& a_hints, const FindIcon& a_icon, float a_size, int a_width)
+	Typeset::Canvas Draw(const Typeset::Fonts& a_fonts, const std::vector<Hint>& a_hints, const FindIcon& a_icon, float a_size, int a_width,
+		const Translate& a_translate, const Typeset::Font* a_other)
 	{
-		const auto*                     font = a_fonts.Find("$EverywhereMediumFont");
+		const auto* font = a_fonts.Find("$EverywhereMediumFont");
+		bool        translated = static_cast<bool>(a_translate);
+		if (translated) {
+			std::u32string all;
+			for (const auto& hint : a_hints) {
+				all += Typeset::Decode(a_translate(hint.text), {});
+				for (const auto& key : hint.keys) {
+					all += Typeset::Decode(a_translate(key.name), {});
+				}
+			}
+			if (!font || !std::ranges::all_of(all, [&](char32_t c) { return font->Find(c); })) {
+				if (a_other && std::ranges::all_of(all, [&](char32_t c) { return a_other->Find(c); })) {
+					font = a_other;
+				} else {
+					translated = std::ranges::all_of(all, [&](char32_t c) { return a_fonts.FindLetter(font, c).glyph; });
+				}
+			}
+		}
 		const float                     pad = std::round(a_size * 0.35f);
 		const float                     line = std::round(a_size * 2.05f);
 		const float                     tall = std::round(a_size * 1.45f);  // a key's box
 		const float                     high = std::round(a_size * 1.8f);   // an icon (it has a margin of its own)
 		const float                     gap = std::round(a_size * 1.5f);
-		const auto                      decode = [](const std::string& a_text) { return Typeset::Decode(a_text, {}); };
+		const auto                      decode = [&](const std::string& a_text) { return Typeset::Decode(translated ? a_translate(a_text) : a_text, {}); };
 		struct Piece
 		{
 			std::u32string text;
