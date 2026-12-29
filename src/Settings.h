@@ -1,0 +1,47 @@
+#pragma once
+
+// Data/SKSE/Plugins/CrimsonBooks_User.json: the menu's settings. The mod doesn't ship this file (defaults are in the
+// code), so under Mod Organizer 2 it lands in overwrite.
+namespace Settings
+{
+	struct Values
+	{
+		bool enabled{ true };
+
+		// what is taken into the hands
+		bool books{ true };
+		bool notes{ true };            // notes, letters and treasure maps
+		bool fromInventory{ true };    // reading from the inventory closes it and takes the item out
+		bool backToInventory{ true };  // ... and opens it again afterwards
+		bool hideHud{ true };          // everything else on the screen
+
+		float lookAround{ 1.0f };  // how far the camera goes with the mouse (0 = not at all)
+		bool  leftShoulder{ false };  // 3rd person: the camera is over the left shoulder (the swap key changes it)
+
+		bool leftHand{ false };  // letters are held in the left hand (the change grip key turns it round)
+
+		// how fast the hands take things out, open them and put them away (1 = normal)
+		float animationSpeed{ 1.0f };
+		bool  flipNotes{ true };
+
+		// the control hints on the screen while reading
+		bool  showHints{ true };
+		float hintHeight{ 0.92f };  // of the screen, from the top
+		float hintSize{ 0.85f };
+
+		// attacked while reading
+		bool dropWhenHit{ true };
+		bool readyWeapons{ true };
+
+		bool debugLog{ false };
+
+		bool operator==(const Values&) const = default;
+	};
+
+	void                  Load();
+	void                  Save();  // only writes when something changed
+	Values&               Get();   // lock first when changing
+	std::mutex&           Lock();
+	Values                Copy();
+	std::filesystem::path Path();
+}
