@@ -2,6 +2,7 @@
 
 #include "MathUtil.h"
 #include "Mesh.h"
+#include "SkinSlots.h"
 
 namespace Arms
 {
@@ -46,6 +47,12 @@ namespace Arms
 				}
 			}
 			return false;
+		}
+
+		// a bone of the hand or the forearm by its name
+		bool HandName(std::string_view a_name)
+		{
+			return (a_name.starts_with("NPC L ") || a_name.starts_with("NPC R ")) && (a_name.contains("Hand") || a_name.contains("Finger") || a_name.contains("Forearm"));
 		}
 
 		void FreeShapes(Piece& a_piece)
@@ -272,26 +279,36 @@ namespace Arms
 			std::vector<Bone> bones(skin->skinData->GetBoneCount());
 			std::size_t       arm = 0;
 			bool              shoulder = false;
+			bool              hand = false;
 			for (std::uint32_t i = 0; i < bones.size(); ++i) {
 				const auto* node = skin->bones[i];
 				if (!node) {
 					continue;
 				}
 				const std::string_view name{ node->name.c_str(), node->name.size() };
-				bones[i].arm = OnArm(node);
+				bones[i].arm = OnArm(node) || HandName(name);  // (a piece may bring bones of its own)
+				hand = hand || HandName(name);
 				bones[i].side = name.starts_with("NPC R ") ? 1 : 0;
 				bones[i].shoulder = name.starts_with("NPC ") && (name.contains("UpperArm") || name.contains("Upperarm") || name.contains("Clavicle"));
 			}
 			// Slots without a node (fingers, twist bones: the skeleton has none for them, see Body.cpp) go with the one nearest to
-			// them in the mesh's own rest pose. Taken for "not an arm" the hands weren't drawn.
+			// them in the mesh's own rest pose, unless they lie on a joint of the arm themselves. Taken for "not an arm" the hands
+			// weren't drawn.
 			std::size_t without = 0;
+			const bool  named = std::any_of(skin->bones, skin->bones + bones.size(), [](const RE::NiAVObject* a_node) { return a_node != nullptr; });
 			for (std::uint32_t i = 0; i < bones.size(); ++i) {
 				if (skin->bones[i]) {
 					continue;
 				}
 				++without;
 				const NiPoint3 at = skin->skinData->GetBoneDataSkinToBone(i).Invert().translate;
-				float          best = FLT_MAX;
+				if (const int joint = SkinSlots::ByRest(at, named ? SkinSlots::kOnJoint : SkinSlots::kOnArm); joint >= 0) {
+					const int first = Clips::Side(joint) == 1 ? Clips::kRightArm : Clips::kLeftArm;
+					bones[i] = { true, joint == first + 1, Clips::Side(joint) };
+					hand = hand || joint > first + 1;
+					continue;
+				}
+				float best = FLT_MAX;
 				for (std::uint32_t j = 0; j < bones.size(); ++j) {
 					if (!skin->bones[j]) {
 						continue;
@@ -317,8 +334,10 @@ namespace Arms
 			}
 			const auto cut = a_piece.game ? Trim(a_piece, bones) : Cut::kUnknown;
 			if (cut == Cut::kUnknown) {
-				logs::warn("1st person: {} can't be cut, it is {}", a_piece.geometry->name.c_str(), arm * 2 > bones.size() ? "drawn whole" : "not drawn");
-				return arm * 2 > bones.size() ? Cut::kAll : Cut::kNone;
+				// (rather too much of the body than no hands)
+				const bool whole = hand || arm * 2 > bones.size();
+				logs::warn("1st person: {} can't be cut, it is {}", a_piece.geometry->name.c_str(), whole ? "drawn whole" : "not drawn");
+				return whole ? Cut::kAll : Cut::kNone;
 			}
 			return cut;
 		}

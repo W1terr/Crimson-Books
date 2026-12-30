@@ -148,6 +148,7 @@ namespace Pages
 			auto* const setting = RE::GetINISetting("sLanguage:General");
 			language = setting && setting->GetType() == RE::Setting::Type::kString && setting->GetString() ? setting->GetString() : "english";
 			fonts.Load(ReadGameFile, language, [](const std::string& a_warning) { logs::info("Fonts: {}", a_warning); });
+			fonts.other = SystemFont::Get(language);
 			logs::info("Pages: {} fonts of the game read in {} ms (language {})", fonts.Count(),
 				std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count(), language);
 			if (fonts.Empty()) {

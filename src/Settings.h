@@ -23,6 +23,7 @@ namespace Settings
 		// how fast the hands take things out, open them and put them away (1 = normal)
 		float animationSpeed{ 1.0f };
 		bool  flipNotes{ true };
+		bool  putBack{ false };  // read where it lay: back to that place afterwards (else the hands let it fall)
 
 		// the control hints on the screen while reading
 		bool  showHints{ true };

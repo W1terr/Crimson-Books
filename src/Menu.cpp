@@ -141,6 +141,8 @@ namespace Menu
 			Heading("The hands");
 			Checkbox(Id("Hold letters in the left hand").c_str(), &s.leftHand);
 			Hint("The same as the change grip key while you read a letter. It is remembered.");
+			Checkbox(Id("Put it back where it lay").c_str(), &s.putBack);
+			Hint("A book or note you read where it lies goes back to the same place when you are done. Off: the hands let it fall. When you are hit, it falls either way.");
 			Slider("Animation speed", s.animationSpeed, 0.3f, 3.0f, "%.2fx", "How fast the hands take things out, open them and put them away.");
 
 			Heading("Attacked while reading");

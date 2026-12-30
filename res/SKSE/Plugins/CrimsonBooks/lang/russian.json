@@ -28,6 +28,8 @@
   "The hands": "Руки",
   "Hold letters in the left hand": "Держать письма в левой руке",
   "The same as the change grip key while you read a letter. It is remembered.": "То же, что клавиша смены хвата во время чтения письма. Выбор запоминается.",
+  "Put it back where it lay": "Возвращать на место",
+  "A book or note you read where it lies goes back to the same place when you are done. Off: the hands let it fall. When you are hit, it falls either way.": "Книга или записка, прочитанная там, где лежит, возвращается на то же место, когда вы закончите. Выключено: руки её роняют. Если вас ударят, она упадёт в любом случае.",
   "Animation speed": "Скорость анимации",
   "How fast the hands take things out, open them and put them away.": "Как быстро руки достают, открывают и убирают предметы.",
   "Attacked while reading": "Нападение во время чтения",
@@ -55,6 +57,7 @@
   "Take": "Взять",
   "Drop": "Бросить",
   "Put away": "Убрать",
+  "Put back": "Положить",
   "Mouse wheel": "Колесо мыши",
   "Mouse": "Мышь"
 }

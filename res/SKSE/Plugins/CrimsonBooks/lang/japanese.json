@@ -28,6 +28,8 @@
   "The hands": "手",
   "Hold letters in the left hand": "手紙を左手で持つ",
   "The same as the change grip key while you read a letter. It is remembered.": "手紙を読んでいる間の持ち替えキーと同じです。設定は記憶されます。",
+  "Put it back where it lay": "元の場所に戻す",
+  "A book or note you read where it lies goes back to the same place when you are done. Off: the hands let it fall. When you are hit, it falls either way.": "置いてある場所で読んだ本やメモは、読み終わると同じ場所に戻ります。オフ：手から落とします。攻撃を受けた場合は、どちらでも落とします。",
   "Animation speed": "アニメーションの速さ",
   "How fast the hands take things out, open them and put them away.": "取り出す、開く、しまう動作の速さです。",
   "Attacked while reading": "読んでいる間に攻撃されたら",
@@ -55,6 +57,7 @@
   "Take": "取る",
   "Drop": "落とす",
   "Put away": "しまう",
+  "Put back": "戻す",
   "Mouse wheel": "マウスホイール",
   "Mouse": "マウス"
 }

@@ -28,6 +28,8 @@
   "The hands": "Las manos",
   "Hold letters in the left hand": "Sostener las cartas con la mano izquierda",
   "The same as the change grip key while you read a letter. It is remembered.": "Igual que la tecla de cambiar de mano mientras lees una carta. Se recuerda.",
+  "Put it back where it lay": "Devolverlo a su sitio",
+  "A book or note you read where it lies goes back to the same place when you are done. Off: the hands let it fall. When you are hit, it falls either way.": "Un libro o una nota que lees donde está vuelve al mismo sitio cuando terminas. Desactivado: las manos lo dejan caer. Si te golpean, cae de todos modos.",
   "Animation speed": "Velocidad de las animaciones",
   "How fast the hands take things out, open them and put them away.": "La rapidez con que las manos sacan, abren y guardan las cosas.",
   "Attacked while reading": "Si te atacan al leer",
@@ -55,6 +57,7 @@
   "Take": "Coger",
   "Drop": "Soltar",
   "Put away": "Guardar",
+  "Put back": "Devolver",
   "Mouse wheel": "Rueda del ratón",
   "Mouse": "Ratón"
 }

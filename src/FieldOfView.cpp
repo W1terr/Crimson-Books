@@ -9,6 +9,7 @@ namespace FieldOfView
 		constexpr float kHalfRadians = 0.5f * 3.14159265f / 180.0f;
 		constexpr float kWide = 16.0f / 9.0f;
 		constexpr float kSmallestHalf = 0.02f;  // (about 4 degrees across)
+		constexpr float kNearest = 15.0f;       // the game's own near plane: the hands never come closer while reading
 		constexpr float kLargestHalf = 1.6f;    // (about 140)
 
 		// the function that sets a camera's frustum from a field of view (SE 69273 / AE 70643; Improved Camera hooks it for
@@ -88,7 +89,8 @@ namespace FieldOfView
 					ours = true;
 				}
 			}
-			setView(a_camera, fov, a_call.nearPlane, a_call.farPlane, a_call.width, a_call.height, a_call.unk7, a_call.unk8, a_call.unk9);
+			// (some set the game to leave out more of what is close: the hands would be cut)
+			setView(a_camera, fov, ours ? std::min(a_call.nearPlane, kNearest) : a_call.nearPlane, a_call.farPlane, a_call.width, a_call.height, a_call.unk7, a_call.unk8, a_call.unk9);
 			Measure(a_camera, fov);
 		}
 

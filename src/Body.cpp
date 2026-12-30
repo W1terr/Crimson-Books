@@ -301,8 +301,13 @@ namespace Body
 			}
 			auto* const         data = a_skin->skinData.get();
 			const std::uint32_t count = data->GetBoneCount();
+			bool                anchored = false;  // (a hand, a forearm or an upper arm to look from)
 			for (int side = 0; side < 2; ++side) {
 				const auto& arm = state.arms[side];
+				for (std::uint32_t slot = 0; slot < count && !anchored; ++slot) {
+					anchored = a_skin->bones[slot] && (a_skin->bones[slot] == arm.hand.node.get() || a_skin->bones[slot] == arm.fore.node.get() ||
+														  a_skin->bones[slot] == arm.upper.node.get());
+				}
 				for (const bool hand : { true, false }) {
 					const auto*   anchor = hand ? arm.hand.node.get() : arm.fore.node.get();
 					std::uint32_t slot = 0;
@@ -339,6 +344,15 @@ namespace Body
 					}
 				}
 			}
+			if (!anchored) {
+				if (const int joint = SkinSlots::ByRest(data->GetBoneDataSkinToBone(a_index).Invert().translate, SkinSlots::kAtFinger); joint >= 0) {
+					for (const auto& posed : state.clip) {
+						if (posed.index == joint) {
+							return posed.joint->node.get();
+						}
+					}
+				}
+			}
 			return nullptr;
 		}
 
@@ -354,7 +368,8 @@ namespace Body
 				const std::uint32_t count = skin->skinData->GetBoneCount();
 				bool                armMesh = false;
 				for (std::uint32_t i = 0; i < count && !armMesh; ++i) {
-					armMesh = skin->bones[i] && IsArmBone(skin->bones[i]);
+					armMesh = skin->bones[i] ? IsArmBone(skin->bones[i]) :
+					                           SkinSlots::ByRest(skin->skinData->GetBoneDataSkinToBone(i).Invert().translate, SkinSlots::kOnJoint) >= 0;
 				}
 				if (!armMesh) {
 					return RE::BSVisit::BSVisitControl::kContinue;

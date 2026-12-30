@@ -28,6 +28,8 @@
   "The hands": "손",
   "Hold letters in the left hand": "편지를 왼손에 들기",
   "The same as the change grip key while you read a letter. It is remembered.": "편지를 읽는 동안 손 바꾸기 키를 누르는 것과 같습니다. 선택은 기억됩니다.",
+  "Put it back where it lay": "제자리에 돌려놓기",
+  "A book or note you read where it lies goes back to the same place when you are done. Off: the hands let it fall. When you are hit, it falls either way.": "놓여 있는 자리에서 읽은 책이나 쪽지는 다 읽으면 같은 자리로 돌아갑니다. 끄면: 손에서 떨어뜨립니다. 공격을 받으면 어느 쪽이든 떨어집니다.",
   "Animation speed": "애니메이션 속도",
   "How fast the hands take things out, open them and put them away.": "손으로 물건을 꺼내고, 펼치고, 집어넣는 빠르기입니다.",
   "Attacked while reading": "읽는 중 공격받으면",
@@ -55,6 +57,7 @@
   "Take": "가져가기",
   "Drop": "떨어뜨리기",
   "Put away": "집어넣기",
+  "Put back": "돌려놓기",
   "Mouse wheel": "마우스 휠",
   "Mouse": "마우스"
 }

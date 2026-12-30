@@ -28,6 +28,8 @@
   "The hands": "Руки",
   "Hold letters in the left hand": "Тримати листи в лівій руці",
   "The same as the change grip key while you read a letter. It is remembered.": "Те саме, що клавіша зміни хвату під час читання листа. Вибір запам'ятовується.",
+  "Put it back where it lay": "Повертати на місце",
+  "A book or note you read where it lies goes back to the same place when you are done. Off: the hands let it fall. When you are hit, it falls either way.": "Книга чи записка, прочитана там, де лежить, повертається на те саме місце, коли ви закінчите. Вимкнено: руки її впускають. Якщо вас ударять, вона впаде в будь-якому разі.",
   "Animation speed": "Швидкість анімації",
   "How fast the hands take things out, open them and put them away.": "Як швидко руки дістають, відкривають і ховають предмети.",
   "Attacked while reading": "Напад під час читання",
@@ -55,6 +57,7 @@
   "Take": "Взяти",
   "Drop": "Кинути",
   "Put away": "Сховати",
+  "Put back": "Покласти",
   "Mouse wheel": "Коліщатко миші",
   "Mouse": "Миша"
 }

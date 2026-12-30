@@ -13,14 +13,18 @@ namespace
 			SmoothCam::Listen();
 			break;
 		case SKSE::MessagingInterface::kPostPostLoad:
+			logs::info("Start: all plugins are loaded");
 			SmoothCam::Request();
 			break;
 		case SKSE::MessagingInterface::kInputLoaded:
+			logs::info("Start: the input is ready");
 			Reader::OnInputLoaded();
 			break;
 		case SKSE::MessagingInterface::kDataLoaded:
+			logs::info("Start: the game's data is loaded");
 			Reader::OnDataLoaded();
 			Menu::Register();
+			logs::info("Start: done");
 			break;
 		case SKSE::MessagingInterface::kPreLoadGame:
 			Reader::Reset();
@@ -42,6 +46,11 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse, { .trampoline = true, .trampolineSize = 512 });
 	logs::info("Crimson Books {} loading, game {}", SKSE::PluginDeclaration::GetSingleton()->GetVersion().string(), REL::Module::get().version().string());
+	if (REL::Module::IsVR()) {
+		// (the hands are the player's own there, and the VR address library lacks functions the reading needs)
+		logs::warn("Skyrim VR is not supported: the mod stays off, books open as usual");
+		return true;
+	}
 	Settings::Load();
 	Reader::InstallHooks();
 

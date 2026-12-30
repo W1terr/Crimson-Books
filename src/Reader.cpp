@@ -14,8 +14,10 @@
 #include "Keys.h"
 #include "MathUtil.h"
 #include "Mesh.h"
+#include "OtherTexts.h"
 #include "Pages.h"
 #include "Paper.h"
+#include "ReadEvent.h"
 #include "Settings.h"
 #include "Tags.h"
 
@@ -240,6 +242,9 @@ namespace Reader
 			NiMatrix3           rot;
 			float               scale{ 1.0f };
 			bool                useDefaultPos{ true };
+			std::optional<std::string> written;  // the text another mod wrote for it (the description only says whose it is)
+
+			const std::string& Text() const { return written ? *written : description; }
 		};
 
 		// where things are on the model (model space, unscaled)
@@ -304,6 +309,7 @@ namespace Reader
 			RE::NiPointer<RE::NiAVObject> worldModel;
 			NiTransform                   worldPose;
 			bool                          falls{ false };  // it can be dropped (else it goes back to where it lay)
+			bool                          putBack{ false };  // ... but it goes back all the same when you are done (the setting)
 
 			// Let go: what was in the hands is still the one drawn for the first moments of its fall, then the real one is.
 			struct HandedOver
@@ -444,6 +450,7 @@ namespace Reader
 				NiPoint3       wrist;  // ... where it is on the letter then
 			};
 			std::optional<std::array<FittedHand, 2>> fingers;
+			std::optional<NiPoint3>                  leftArm;  // an open book: the left hand goes this way for the sleeve, the glove (item space)
 			float sheetSide{ 1.0f };    // how much the shown side faces the camera (cosine)
 			float openTime{ 0.0f };       // the book's opening animation
 			bool  closedOnce{ false };
@@ -491,8 +498,9 @@ namespace Reader
 			float                                      headChecked{ 0.0f };
 
 			int  textLetters{ -1 };
-			bool          readTold{ false };  // the game's scripts heard that it is read
-			std::uint64_t readFrom{ 0 };
+			bool                 readTold{ false };  // the game's scripts heard that it is read
+			std::uint64_t        readFrom{ 0 };
+			ReadEvent::Listeners listeners;
 			std::optional<Pages::Book> toSet;  // its text, for the page setter
 
 			std::vector<Flag> disabledControls;
@@ -501,6 +509,8 @@ namespace Reader
 			bool              vanityOff{ false };  // the game's own camera ride when nothing is pressed for long
 			bool              hudHidden{ false };
 			float             cameraWait{ 0.0f };   // since the menus closed (see PassingCamera)
+			std::vector<const RE::IMenu*> menusBefore;  // open since before the reading, and it didn't matter: another mod's own display
+			bool              menuOver{ false };    // a menu that needs the keys is open over the reading: they are its
 			bool              announcing{ false };  // ... but it is shown for now, see Announcing
 			bool              posed{ false };
 			float             hintsIn{ 0.0f };  // seconds until the key hints are looked at again
@@ -542,9 +552,13 @@ namespace Reader
 		std::atomic<int>   wheel{ 0 };            // notches turned (up: closer)
 		std::array<std::atomic<float>, 2> triggers{};  // LT, RT
 		std::atomic<bool>  gamepad{ false };      // the last key came from there
-		std::atomic<std::uint64_t> readHeard{ 0 };  // when the game last told its scripts that something is read
+		std::atomic<std::uint64_t> readHeard{ 0 };  // when the game last told its scripts that something is read, and what
+		std::atomic<RE::FormID>    readHeardOf{ 0 };
 
 		bool Active() { return state.phase != Phase::kNone; }
+
+		// put away, an item from the world falls from the hands (else they put it back where it lay)
+		bool FallsWhenDone() { return state.fromWorld && state.falls && !state.putBack; }
 
 		// the letter has a page on each side (else its front is turned to the reader for every page)
 		bool TwoSided() { return Paper::BothSides() && state.shapes[1].geometry; }
@@ -654,6 +668,8 @@ namespace Reader
 
 		bool TypingElsewhere();
 		bool CoveringMenuOpen();
+		bool InputMenuOpen();
+		void RememberMenus();
 
 		// A quest that starts (or moves on) because of what is read, a skill that goes up: the HUD tells it, so it is back until
 		// that is over. The messages are heard on their way to the HUD (any thread), those still waiting there are looked up.
@@ -757,11 +773,22 @@ namespace Reader
 			otherUi.hidden = a_hide;
 		}
 
-		// The feet stand still while something is read. Not by the movement controls: with those off the game keeps
-		// everybody from attacking the player.
+		// The feet stand still from the moment something is opened until it is put away, and until it is back where it lay. Not by
+		// the movement controls: with those off the game keeps everybody from attacking the player.
+		bool FeetStill()
+		{
+			if (!Active() || state.dropped) {
+				return false;
+			}
+			if (state.phase <= Phase::kReading) {
+				return !state.leaving;
+			}
+			return state.phase <= Phase::kStow && state.fromWorld && !FallsWhenDone();
+		}
+
 		void HoldFeet()
 		{
-			if (const auto playerControls = RE::PlayerControls::GetSingleton(); playerControls && state.feetHeld) {
+			if (const auto playerControls = RE::PlayerControls::GetSingleton(); playerControls && FeetStill()) {
 				playerControls->data.moveInputVec = {};
 				playerControls->data.prevMoveVec = {};
 				playerControls->data.autoMove = false;
@@ -773,6 +800,10 @@ namespace Reader
 			const auto controls = RE::ControlMap::GetSingleton();
 			if (!controls) {
 				return;
+			}
+			if (InputMenuOpen()) {
+				state.menuOver = true;
+				return;  // (once it is closed)
 			}
 			for (const auto flag : { Flag::kLooking, Flag::kActivate, Flag::kMenu, Flag::kPOVSwitch, Flag::kFighting,
 					 Flag::kWheelZoom, Flag::kJumping }) {
@@ -817,6 +848,34 @@ namespace Reader
 				}
 			}
 			state.disabledControls.clear();
+		}
+
+		// A menu opened while something is read (a question a mod asks about the book): nothing of it could be chosen, the keys were
+		// still the reading's. They go to it right away: with the game paused our update doesn't run any more.
+		void MenuOver()
+		{
+			RestoreControls();
+			state.menuOver = true;
+		}
+
+		// ... and when it is closed the reading has them again
+		void UpdateMenuOver()
+		{
+			if (const auto ui = RE::UI::GetSingleton(); ui && !state.menusBefore.empty()) {
+				std::erase_if(state.menusBefore, [&](const RE::IMenu* a_menu) {
+					return std::ranges::none_of(ui->menuStack, [&](const auto& a_open) { return a_open.get() == a_menu; });
+				});
+			}
+			if (!state.menuOver || InputMenuOpen()) {
+				return;
+			}
+			state.menuOver = false;
+			mouseX = 0;
+			mouseY = 0;
+			if (Out() && !state.leaving && !state.closeAsked && !closeRequested) {
+				logs::debug("The menu over the reading is closed: reading on");
+				DisableControls();
+			}
 		}
 
 		// ---- the models ----
@@ -1224,7 +1283,7 @@ namespace Reader
 			}
 			Pages::Book book;
 			book.name = BookName(state.pending.book);
-			book.text = Tags::Replace(state.pending.description, state.pending.extra, state.pending.ref.get().get());
+			book.text = Tags::Replace(state.pending.Text(), state.pending.extra, state.pending.ref.get().get());
 			book.paper = paper;
 			book.note = state.kind == Kind::kNote;
 			// (the game's own books' and letters', should the model not say)
@@ -1617,9 +1676,11 @@ namespace Reader
 			hide(player->GetFaceNodeSkinned());
 			if (const auto& biped = player->GetBiped(false)) {
 				const auto* body = biped->objects[RE::BIPED_OBJECTS::kBody].partClone.get();
+				const auto* hands = biped->objects[RE::BIPED_OBJECTS::kHands].partClone.get();
+				const auto* forearms = biped->objects[RE::BIPED_OBJECTS::kForearms].partClone.get();
 				for (const auto slot : { RE::BIPED_OBJECTS::kHead, RE::BIPED_OBJECTS::kHair, RE::BIPED_OBJECTS::kLongHair, RE::BIPED_OBJECTS::kCirclet,
 						 RE::BIPED_OBJECTS::kEars }) {
-					if (const auto part = biped->objects[slot].partClone.get(); part && part != body) {
+					if (const auto part = biped->objects[slot].partClone.get(); part && part != body && part != hands && part != forearms) {
 						hide(part);
 					}
 				}
@@ -1757,6 +1818,7 @@ namespace Reader
 			}
 			if (!Body::Ready()) {
 				state.fingers.reset();
+				state.leftArm.reset();
 			}
 			return Body::Ready() || Body::Setup(Player());
 		}
@@ -1823,6 +1885,28 @@ namespace Reader
 				const float away = hand.wrist.GetDistance(fitted.wrist);
 				Fingers::Apply(state.fitted.pose, side, fitted.turns, hand.holds * (1.0f - Smooth(Clamp01((away - 0.5f) / 3.0f))));
 			}
+		}
+
+		// The left arm comes round the lower corner of an open book: thick cuffs and gauntlets cut through its page. The hand holds it
+		// a little lower then, as far as what is worn needs it.
+		NiPoint3 AwayFromPage(int a_side)
+		{
+			if (a_side != 0 || state.kind != Kind::kBook) {
+				return {};
+			}
+			const float open = Smooth(Clamp01((state.now.item.cover - 0.3f) / 0.7f));
+			if (open <= 0.0f) {
+				return {};
+			}
+			if (!state.leftArm) {
+				static AnimClips::Pose pose;  // (big: not on the stack)
+				AnimClips::Item        item;
+				AnimClips::Sample(Clips::bookRead, 0.0f, pose);
+				AnimClips::Sample(Clips::bookRead, 0.0f, item);
+				AnimClips::FitThickness(pose, item, state.metrics.cover * OtherBookFit());
+				state.leftArm = Fingers::FitLeftArm(Root(false), pose, item.hands[0].wrist, item.hands[0].rotate);
+			}
+			return *state.leftArm * (open * Clamp01(state.fitted.item.hands[0].holds));
 		}
 
 		// the middle of the spread or the sheet (the item's space)
@@ -1942,7 +2026,7 @@ namespace Reader
 			goal.weight = a_weight;
 			goal.rotation = a_item.rotate * hand.rotate;
 			const float scale = Body::HandWorld(static_cast<Body::Side>(a_side)).scale;
-			goal.palm = ApplyTo(a_item, WristOn(a_side, hand, a_growth)) + goal.rotation * (kPalm * scale);
+			goal.palm = ApplyTo(a_item, WristOn(a_side, hand, a_growth) + AwayFromPage(a_side)) + goal.rotation * (kPalm * scale);
 			return goal;
 		}
 
@@ -2623,7 +2707,112 @@ namespace Reader
 			return state.turnBack.x > 0.0f && BackToFirstPerson() ? mix(now, std::max(a_game, 0.01f), state.turnBack.x) : now;
 		}
 
-		// what comes out of the pocket: the model the game shows in its menus (its rest pose: closed / folded)
+		// a text without its tags; a treasure map has a picture instead of letters
+		struct TextCount
+		{
+			std::size_t letters{ 0 };
+			bool        picture{ false };
+		};
+
+		TextCount CountText(const std::string& a_text)
+		{
+			TextCount count;
+			char      closing = 0;
+			for (const char c : a_text) {
+				if (closing) {
+					closing = c == closing ? 0 : closing;
+				} else if (c == '<') {
+					closing = '>';
+				} else if (c == '[') {
+					closing = ']';
+				} else if (static_cast<unsigned char>(c) > ' ') {
+					++count.letters;
+				}
+			}
+			count.picture = Lower(a_text.c_str()).find("<img") != std::string::npos;
+			return count;
+		}
+
+		// a sheet as the game's letter has it: how many corners, where they are on its picture
+		struct Sheet
+		{
+			int   corners{ 0 };
+			float least[2]{ 1000.0f, 1000.0f };
+			float most[2]{ -1000.0f, -1000.0f };
+			float middle[2]{};
+
+			bool Like(const Sheet& a_other) const
+			{
+				bool like = corners > 0 && corners == a_other.corners;
+				for (int k = 0; k < 2; ++k) {
+					like = like && std::abs(least[k] - a_other.least[k]) < 0.02f && std::abs(most[k] - a_other.most[k]) < 0.02f && std::abs(middle[k] - a_other.middle[k]) < 0.02f;
+				}
+				return like;
+			}
+		};
+
+		Sheet SheetOf(RE::BSGeometry* a_geometry)
+		{
+			using VF = RE::BSGraphics::Vertex;
+			Sheet      sheet;
+			const auto triangles = a_geometry ? a_geometry->AsTriShape() : nullptr;
+			if (!triangles) {
+				return sheet;
+			}
+			const auto& data = a_geometry->GetGeometryRuntimeData();
+			const auto  partition = data.skinInstance ? data.skinInstance->skinPartition.get() : nullptr;
+			const auto  buffer = partition ? (partition->numPartitions > 0 ? partition->partitions[0].buffData : nullptr) : data.rendererData;
+			const int   count = partition ? static_cast<int>(partition->vertexCount) : triangles->GetTrishapeRuntimeData().vertexCount;
+			if (!buffer || !buffer->rawVertexData || !buffer->vertexDesc.HasFlag(VF::VF_UV) || count <= 0) {
+				return sheet;
+			}
+			const std::size_t stride = Mesh::Stride(buffer->vertexDesc);
+			const auto        at = buffer->vertexDesc.GetAttributeOffset(VF::VA_TEXCOORD0);
+			for (int v = 0; v < count; ++v) {
+				for (int k = 0; k < 2; ++k) {
+					const float value = Half(buffer->rawVertexData + static_cast<std::size_t>(v) * stride + at + k * 2);
+					sheet.least[k] = std::min(sheet.least[k], value);
+					sheet.most[k] = std::max(sheet.most[k], value);
+					sheet.middle[k] += value / static_cast<float>(count);
+				}
+			}
+			sheet.corners = count;
+			return sheet;
+		}
+
+		// Some mods' notes have no text and no bones either: the game's letter as one stiff sheet, the writing painted on it (Wintersun's
+		// Eldritch Pages). The game's own letter shows that picture then, and it unfolds, bends and turns as the others do.
+		void PaintedNote()
+		{
+			const auto model = state.takeOut.get();
+			if (!model || state.picture || model->GetObjectByName("Base Page1") || CountText(state.pending.Text()).letters > 0) {
+				return;
+			}
+			auto        letter = LoadModel(kLetterModel);
+			const auto  page = letter ? letter->GetObjectByName("Base Page1") : nullptr;
+			const auto  sheet = SheetOf(page ? page->AsGeometry() : nullptr);
+			std::string path;
+			RE::BSVisit::TraverseScenegraphGeometries(model, [&](RE::BSGeometry* a_geometry) {
+				if (SheetOf(a_geometry).Like(sheet)) {
+					path = PictureOn(a_geometry);
+				}
+				return path.empty() ? RE::BSVisit::BSVisitControl::kContinue : RE::BSVisit::BSVisitControl::kStop;
+			});
+			if (path.empty()) {
+				return;
+			}
+			RE::NiPointer<RE::NiTexture> texture;
+			RE::BSShaderManager::GetTexture(path.c_str(), true, texture, false);
+			const auto picture = texture ? netimmerse_cast<RE::NiSourceTexture*>(texture.get()) : nullptr;
+			if (!picture) {
+				logs::warn("The note's picture {} couldn't be loaded", path);
+				return;
+			}
+			state.picture.reset(picture);
+			state.takeOut = std::move(letter);
+			logs::debug("The note is painted: {} ({}) on the game's letter", path, picture->rendererTexture ? "loaded" : "not loaded yet");
+		}
+
 		// The fishing maps (Creation Club) have their picture on the model instead of in the text, and most of those models are a map
 		// glued across a book nobody sees. All of them are the size of the game's letter and laid out like it: that one shows it.
 		void MapToLetter()
@@ -2684,6 +2873,7 @@ namespace Reader
 			return map ? map : a_book;
 		}
 
+		// what comes out of the pocket: the model the game shows in its menus (its rest pose: closed / folded)
 		void LoadTakeOut()
 		{
 			const auto& pending = state.pending;
@@ -2697,6 +2887,7 @@ namespace Reader
 				}
 				if (state.kind == Kind::kNote) {
 					MapToLetter();
+					PaintedNote();
 				}
 			}
 			state.metrics = Measure(state.kind, state.takeOut.get());
@@ -2780,6 +2971,7 @@ namespace Reader
 				state.worldModel.reset(ref->Get3D());
 				state.worldPose = ref->Get3D()->world;
 				state.falls = state.pending.book && state.pending.book->CanBeTaken() && Falling::Can(ref->Get3D());
+				state.putBack = settings.putBack;
 				if (stand && stand->parent) {
 					state.worldModel->SetAppCulled(true);
 				}
@@ -2787,6 +2979,7 @@ namespace Reader
 			}
 			state.lookDown = state.fromWorld ? 1.0f : 0.0f;
 
+			RememberMenus();
 			DisableControls();
 			if (settings.hideHud) {
 				HideHud(!Announcing());
@@ -2828,24 +3021,8 @@ namespace Reader
 				logs::info("{}: its model's own picture, no letters", BookName(state.pending.book));
 				return;
 			}
-			const auto& text = state.pending.description;
-			std::size_t letters = 0;
-			char        closing = 0;
-			for (const char c : text) {
-				if (closing) {
-					closing = c == closing ? 0 : closing;
-				} else if (c == '<') {
-					closing = '>';
-				} else if (c == '[') {
-					closing = ']';
-				} else if (static_cast<unsigned char>(c) > ' ') {
-					++letters;
-				}
-			}
-			// (a treasure map: a picture instead of letters)
-			std::string lower = text.c_str();
-			std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			const bool picture = lower.find("<img") != std::string::npos;
+			const auto& text = state.pending.Text();
+			const auto [letters, picture] = CountText(text);
 			state.textLetters = letters == 0 && picture ? -1 : static_cast<int>(letters);
 			if (letters == 0 && picture) {
 				logs::info("{}: a picture, no letters", BookName(state.pending.book));
@@ -2877,10 +3054,12 @@ namespace Reader
 		}
 
 		void EndHandOver();
+		void TellScripts(bool a_now);
 
 		void Finish()
 		{
 			const auto settings = Settings::Copy();
+			TellScripts(true);
 			EndHandOver();
 			WholeBody();
 			HideHead(false);
@@ -3153,7 +3332,7 @@ namespace Reader
 			ItemFalls(velocity, spin);
 		}
 
-		// put away: an item taken from the world isn't put back, the hands just let it go
+		// put away: an item taken from the world isn't put back (unless that is set), the hands just let it go
 		void LetGo(bool a_lower = true)
 		{
 			// (sitting, the knees are in the way; on its way up it isn't in the hands yet)
@@ -3178,7 +3357,7 @@ namespace Reader
 			turn.leaf = State::Leaf::kBook;  // (both its sides have what lies under them)
 			state.clipStop = -1.0f;
 			CheckTaken();
-			if (state.fromWorld && state.falls && (state.kind == Kind::kNote || state.phase == Phase::kBring)) {
+			if (FallsWhenDone() && (state.kind == Kind::kNote || state.phase == Phase::kBring)) {
 				LetGo();
 				return;
 			}
@@ -3217,9 +3396,12 @@ namespace Reader
 		void BeginStow()
 		{
 			CheckTaken();
-			if (state.fromWorld && state.falls) {
+			if (FallsWhenDone()) {
 				LetGo();
 				return;
+			}
+			if (state.fromWorld && state.worldModel) {
+				state.worldPose = state.worldModel->world;  // (something may have pushed it meanwhile)
 			}
 			if (!state.fromWorld) {
 				PlayClip(state.kind == Kind::kBook ? Clips::bookIn : NoteInClip(), 1.0f);
@@ -3300,6 +3482,7 @@ namespace Reader
 		{
 			const auto settings = Settings::Copy();
 			const auto player = Player();
+			TellScripts(true);
 			logs::info("The {} falls from the hands", KindName(state.kind));
 			Hints::Hide();
 			WholeBody();
@@ -3721,7 +3904,7 @@ namespace Reader
 					Leave();
 				}
 				// (a page in the air comes down first, an item from the world into the hands)
-				if (state.closeAsked && !(state.phase == Phase::kBring && state.fromWorld && !state.falls) && (state.turn.leaf != State::Leaf::kTurning || state.turn.leafOver) && !state.turn.show) {
+				if (state.closeAsked && !(state.phase == Phase::kBring && state.fromWorld && !FallsWhenDone()) && (state.turn.leaf != State::Leaf::kTurning || state.turn.leafOver) && !state.turn.show) {
 					BeginClose();
 					return;
 				}
@@ -3731,7 +3914,7 @@ namespace Reader
 				logs::debug("The game's 1st person meanwhile: the {} is away at once", KindName(state.kind));
 				Camera::Stop();
 				CheckTaken();
-				if (state.fromWorld && state.falls) {
+				if (FallsWhenDone()) {
 					LetGo(false);
 				} else {
 					SetPhase(Phase::kRelease);
@@ -3800,7 +3983,7 @@ namespace Reader
 						state.sounded = true;
 						PlaySound("ITMBookCloseSD");
 					}
-					if (ClipOver() || (state.fromWorld && state.falls && state.now.item.cover <= kCoverShut)) {
+					if (ClipOver() || (FallsWhenDone() && state.now.item.cover <= kCoverShut)) {
 						state.closedOnce = true;
 						BeginStow();
 					}
@@ -3849,6 +4032,7 @@ namespace Reader
 		// the Take key: a book lying in the world is picked up (stolen, if it is somebody's), else it is put away
 		void TakeItem()
 		{
+			TellScripts(true);  // (picked up, it is another thing to them)
 			const auto ref = state.pending.ref.get();
 			const auto player = Player();
 			if (state.fromWorld && ref && player && !ref->IsDisabled() && state.pending.book && state.pending.book->CanBeTaken()) {
@@ -3859,34 +4043,23 @@ namespace Reader
 			state.closeAsked = true;
 		}
 
-		// Quests wait for the game to tell its scripts that a book is read (OnRead). Should the game do that in the menu we
-		// never open, we do it.
-		void TellScripts()
+		// Quests wait for the game to tell its scripts that a book is read (OnRead). It does that in the menu we never open, so we
+		// do it: once it is open in the hands (some mods ask something about it then), at the latest before it is out of them.
+		void TellScripts(bool a_now)
 		{
-			const auto now = GetTickCount64();
-			if (state.readTold || now < state.readFrom + 600) {
+			if (state.readTold || state.phase < Phase::kBring || state.readFrom == 0 || (!a_now && (state.phase < Phase::kReading || GetTickCount64() < state.readFrom + 600))) {
 				return;
 			}
 			state.readTold = true;
-			if (const auto heard = readHeard.load(); heard + 1000 >= state.readFrom) {
-				logs::debug("The game told its scripts that it is read");
-				return;
-			}
 			const auto book = state.pending.book;
-			const auto source = RE::ScriptEventSourceHolder::GetSingleton();
-			if (!book || !source) {
+			if (!book) {
 				return;
 			}
-			RE::TESBookReadEvent event{};
-			event.ref = state.pending.ref.get();
-			event.baseFormID = book->GetFormID();
-			if (!event.ref) {
-				event.ref.reset(Player());
-				const auto unique = state.fromInventory && state.pending.extra ? state.pending.extra->GetByType<RE::ExtraUniqueID>() : nullptr;
-				event.uniqueID = unique ? unique->uniqueID : 0;
+			if (readHeard >= state.readFrom && readHeardOf == book->GetFormID()) {
+				logs::info("Read: {:08X}, the game told its scripts itself", book->GetFormID());
+				return;
 			}
-			source->SendEvent(&event);
-			logs::debug("The scripts were told that it is read");
+			ReadEvent::Tell(state.listeners);
 		}
 
 		// ---- the control hints ----
@@ -3978,7 +4151,7 @@ namespace Reader
 				if (const auto ref = state.pending.ref.get(); state.fromWorld && ref && state.pending.book && state.pending.book->CanBeTaken()) {
 					add({ KeyFor(events->activate, device, Context::kGameplay) }, ref->IsCrimeToActivate() ? "Steal" : "Take");
 				}
-				add({ HintKey(pad ? 277 : 0x0F) }, state.fromWorld && state.falls ? "Drop" : "Put away");
+				add({ HintKey(pad ? 277 : 0x0F) }, !state.fromWorld ? "Put away" : FallsWhenDone() ? "Drop" : "Put back");
 				Hints::Set(hints);
 			}
 			Hints::Fade(on, a_delta);
@@ -4021,6 +4194,7 @@ namespace Reader
 				}
 				HideHud(!announcing && !TypingElsewhere() && !CoveringMenuOpen());  // (the game shows its HUD again when a menu closes)
 			}
+			UpdateMenuOver();
 			HoldFeet();
 			if (state.phase != Phase::kWaitInventory && state.phase != Phase::kSheathe) {
 				UpdateSeat(a_delta, false);
@@ -4090,7 +4264,7 @@ namespace Reader
 					UpdateSecond(a_delta);
 				}
 				DrawAhead();
-				TellScripts();
+				TellScripts(false);
 			}
 			UpdateViewSwitch(a_delta);
 			UpdateEyeAim(a_delta);
@@ -4184,9 +4358,14 @@ namespace Reader
 				state.leftHand = settings.leftHand;
 				state.shoulder.Set(settings.leftShoulder ? -1.0f : 1.0f);
 				state.carried = !a_ref && Carried(a_book);
+				state.listeners = ReadEvent::Find(a_book, a_extra, a_ref);
+				const bool others = OtherTexts::Is(state.pending.description);
+				if (others) {
+					state.pending.written = OtherTexts::Ask(state.pending.description, kind == Kind::kNote);
+				}
 				LoadTakeOut();
 				LogText();
-				why = !state.takeOut ? "its model can't be loaded" : !state.metrics.rigged ? "its model has other bones than the game's books" : !PreparePages() ? "its model has no pages for text" : nullptr;
+				why = others && !state.pending.written ? "its mod didn't give us its text" : !state.takeOut ? "its model can't be loaded" : !state.metrics.rigged ? "its model has other bones than the game's books" : !PreparePages() ? "its model has no pages for text" : nullptr;
 				if (why) {
 					state = {};
 				}
@@ -4196,6 +4375,8 @@ namespace Reader
 				return openBook(a_description, a_extra, a_ref, a_book, a_pos, a_rot, a_scale, a_useDefaultPos);
 			}
 			// (what else the game does when a book is opened still happens)
+			state.readFrom = GetTickCount64();
+			state.readTold = false;
 			holdBookMenu = true;
 			openBook(a_description, a_extra, a_ref, a_book, a_pos, a_rot, a_scale, a_useDefaultPos);
 			if (std::exchange(holdBookMenu, false)) {
@@ -4210,8 +4391,6 @@ namespace Reader
 			gripRequested = false;
 			closeRequested = false;
 			takeRequested = false;
-			state.readFrom = GetTickCount64();
-			state.readTold = false;
 			if (inventory || !PlainCamera()) {
 				if (!PlainCamera()) {
 					logs::debug("The camera is a menu's or on its way ({}): waiting for it", CameraId());
@@ -4366,6 +4545,32 @@ namespace Reader
 			}
 		}
 
+		// The movement keys don't reach the feet, even when another mod switches their handler on again (mods that let you walk while a
+		// menu is open).
+		struct MovementKeys
+		{
+			static bool thunk(RE::MovementHandler* a_this, RE::InputEvent* a_event)
+			{
+				return !FeetStill() && func(a_this, a_event);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		// ... and whatever moves the player all the same (keys another mod reads, an animation) gets nowhere: the game's last word on
+		// how far the body goes this frame. Up and down, and which way it looks, are left alone.
+		struct PlayerMoves
+		{
+			static void thunk(RE::PlayerCharacter* a_this, float a_delta, NiPoint3& a_first, NiPoint3& a_second)
+			{
+				func(a_this, a_delta, a_first, a_second);
+				if (FeetStill() && !state.seated) {
+					a_first.x = a_first.y = 0.0f;
+					a_second.x = a_second.y = 0.0f;
+				}
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
 		// while the hands are busy no menu opens
 		struct MenuOpenButton
 		{
@@ -4404,9 +4609,57 @@ namespace Reader
 			return std::ranges::any_of(CoveringMenus(), [](std::string_view a_name) { return !a_name.empty() && MenuOpen(a_name); });
 		}
 
-		// the console, a message box...: the keys are theirs
+		bool MenuIs(const RE::IMenu& a_menu, std::string_view a_name)
+		{
+			const auto ui = RE::UI::GetSingleton();
+			return ui && ui->GetMenu(a_name).get() == &a_menu;
+		}
+
+		// a menu that is worked with the keys or the mouse, whoever made it (the HUD and what mods add to the screen aren't)
+		bool TakesKeys(const RE::IMenu& a_menu)
+		{
+			using F = RE::UI_MENU_FLAGS;
+			if (a_menu.menuFlags.all(F::kPausesGame) && a_menu.menuFlags.none(F::kAlwaysOpen)) {
+				return true;
+			}
+			// (QuickLoot's list comes up by itself when a container is in front of you)
+			return a_menu.menuFlags.any(F::kUsesMenuContext, F::kModal) && a_menu.menuFlags.none(F::kAlwaysOpen) && !MenuIs(a_menu, "LootMenu") &&
+			       !std::ranges::contains(state.menusBefore, &a_menu);
+		}
+
+		void RememberMenus()
+		{
+			const auto ui = RE::UI::GetSingleton();
+			if (!ui) {
+				return;
+			}
+			for (const auto& name : { RE::MessageBoxMenu::MENU_NAME, RE::DialogueMenu::MENU_NAME }) {
+				if (MenuOpen(name)) {
+					return;  // (that one has the keys)
+				}
+			}
+			for (const auto& menu : ui->menuStack) {
+				if (menu && TakesKeys(*menu)) {
+					state.menusBefore.push_back(menu.get());
+				}
+			}
+			if (!state.menusBefore.empty()) {
+				logs::debug("{} menus are open already and don't mind the reading", state.menusBefore.size());
+			}
+		}
+
+		bool InputMenuOpen()
+		{
+			const auto ui = RE::UI::GetSingleton();
+			return ui && std::ranges::any_of(ui->menuStack, [](const auto& a_menu) { return a_menu && TakesKeys(*a_menu); });
+		}
+
+		// the console, a message box...: the keys are theirs (also when another mod keeps the game going behind them)
 		bool TypingElsewhere()
 		{
+			if (InputMenuOpen()) {
+				return true;
+			}
 			const auto ui = RE::UI::GetSingleton();
 			const auto controls = RE::ControlMap::GetSingleton();
 			return (ui && ui->GameIsPaused()) || MenuOpen(RE::Console::MENU_NAME) || (controls && controls->GetRuntimeData().textEntryCount > 0);
@@ -4566,7 +4819,7 @@ namespace Reader
 				if (otherUi.hidden) {
 					// (the player's update, which looks after it, stands still while a menu pauses the game)
 					if (CoveringMenu(a_event->menuName) || a_event->menuName == RE::Console::MENU_NAME || a_event->menuName == RE::LoadingMenu::MENU_NAME ||
-						(menu && menu->menuFlags.all(RE::UI_MENU_FLAGS::kPausesGame))) {
+						(menu && TakesKeys(*menu))) {
 						HideHud(false);
 					}
 				}
@@ -4575,16 +4828,23 @@ namespace Reader
 				} else if (a_event->menuName == RE::BookMenu::MENU_NAME) {
 					logs::warn("The game's Book Menu opened over the reading: closed");
 					QueueMenu(RE::BookMenu::MENU_NAME, RE::UI_MESSAGE_TYPE::kHide);
-				} else if (state.phase != Phase::kWaitInventory && CoveringMenu(a_event->menuName)) {
+				} else if (state.phase != Phase::kWaitInventory && a_event->menuName != RE::MessageBoxMenu::MENU_NAME && CoveringMenu(a_event->menuName)) {
 					logs::info("{} opened over the reading: putting it away", a_event->menuName.c_str());
+					MenuOver();
 					closeRequested = true;
+				} else if (state.phase != Phase::kWaitInventory && ((menu && TakesKeys(*menu)) || a_event->menuName == RE::MessageBoxMenu::MENU_NAME)) {
+					logs::info("{} opened over the reading: it has the keys", a_event->menuName.c_str());
+					MenuOver();
 				}
 				return RE::BSEventNotifyControl::kContinue;
 			}
 
-			RE::BSEventNotifyControl ProcessEvent(const RE::TESBookReadEvent*, RE::BSTEventSource<RE::TESBookReadEvent>*) override
+			RE::BSEventNotifyControl ProcessEvent(const RE::TESBookReadEvent* a_event, RE::BSTEventSource<RE::TESBookReadEvent>*) override
 			{
-				readHeard = GetTickCount64();
+				if (a_event) {
+					readHeardOf = a_event->baseFormID;
+					readHeard = GetTickCount64();
+				}
 				return RE::BSEventNotifyControl::kContinue;
 			}
 		};
@@ -4605,23 +4865,35 @@ namespace Reader
 
 	}
 
-	void InstallHooks()
+	// These change the start of game functions, which other mods may hook too. Many of them copy what they find there while SKSE
+	// loads them and don't expect another hook: the game crashed on its way to the main menu. So ours come last, on top of theirs,
+	// and before the main menu nothing of this mod runs.
+	void InstallLateHooks()
 	{
 		Hook::Attach(openBook, &OpenBookDetour, REL::RelocationID(50122, 51053), "the Book Menu opener");
 		Hook::Attach(addMessage, &AddMessageDetour, REL::RelocationID(13530, 13631), "the menu messages");
 		Hook::Attach(specialIdles, &SpecialIdlesDetour, REL::RelocationID(38308, 39281), "the random idles");
+		OtherTexts::Install();
 		FieldOfView::Install(WantedView);
+	}
+
+	void InstallHooks()
+	{
 		InstallSkeletonHook();
 		REL::Relocation<std::uintptr_t> player{ RE::VTABLE_PlayerCharacter[0] };
 		PlayerUpdate::func = player.write_vfunc(0xAD, PlayerUpdate::thunk);
+		PlayerMoves::func = player.write_vfunc(REL::Module::IsVR() ? 0x11C : 0x11A, PlayerMoves::thunk);
+		REL::Relocation<std::uintptr_t> movement{ RE::VTABLE_MovementHandler[0] };
+		MovementKeys::func = movement.write_vfunc(0x01, MovementKeys::thunk);
 		REL::Relocation<std::uintptr_t> menuOpen{ RE::VTABLE_MenuOpenHandler[0] };
 		MenuOpenButton::func = menuOpen.write_vfunc(REL::VersionShift(0x05, 2, SKSE::RUNTIME_SSE_1_7_99), MenuOpenButton::thunk);
 		Camera::InstallHooks(AfterCamera, LimitCamera);
-		logs::info("Hooked PlayerCharacter::Update, MenuOpenHandler::ProcessButton");
+		logs::info("Hooked PlayerCharacter::Update and ModifyMovementData, MovementHandler::CanProcess, MenuOpenHandler::ProcessButton");
 	}
 
 	void OnDataLoaded()
 	{
+		InstallLateHooks();
 		AnimFiles::Load(AnimationFolder());
 		Pages::Install();
 		if (const auto ui = RE::UI::GetSingleton()) {

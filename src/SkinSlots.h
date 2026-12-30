@@ -50,4 +50,31 @@ namespace SkinSlots
 		}
 		return result;
 	}
+
+	// The arm's joint (in Clips::kBones) a slot without a node lies on, by its place in the mesh's rest pose alone: for pieces that
+	// have no hand or forearm to look from (claws, finger plates, or no node at all). Meshes stand on the ground or hang from the
+	// height the game puts bodies at. -1: none that close.
+	constexpr float kBodyHeight = 120.3436f;
+	constexpr float kOnJoint = 1.0f;    // it is this one
+	constexpr float kAtFinger = 2.6f;   // ... or one beside it (gloves made for other hands)
+	constexpr float kOnArm = 6.0f;      // it is on this arm at least (the nearest other bone, the clavicle, is 14 away)
+
+	inline int ByRest(const NiPoint3& a_bind, float a_most)
+	{
+		int   result = -1;
+		float best = a_most;
+		for (int i = Clips::kLeftArm; i < Clips::kBoneCount; ++i) {
+			if (i == Clips::kLeftArm || i == Clips::kRightArm) {
+				continue;  // (the clavicles)
+			}
+			const auto& rest = Clips::kBones[static_cast<std::size_t>(i)].rest;
+			for (const float lower : { 0.0f, kBodyHeight }) {
+				if (const float off = M::Length(NiPoint3{ rest[0], rest[1], rest[2] - lower } - a_bind); off < best) {
+					best = off;
+					result = i;
+				}
+			}
+		}
+		return result;
+	}
 }

@@ -38,6 +38,7 @@ namespace Settings
 			a_fn("leftHand", a_v.leftHand);
 			a_fn("animationSpeed", a_v.animationSpeed);
 			a_fn("flipNotes", a_v.flipNotes);
+			a_fn("putBack", a_v.putBack);
 			a_fn("showHints", a_v.showHints);
 			a_fn("hintHeight", a_v.hintHeight);
 			a_fn("hintSize", a_v.hintSize);
@@ -86,21 +87,27 @@ namespace Settings
 		return path;
 	}
 
+	std::string Text(const std::filesystem::path& a_path)
+	{
+		const auto text = a_path.u8string();
+		return { reinterpret_cast<const char*>(text.data()), text.size() };
+	}
+
 	void Load()
 	{
 		std::scoped_lock guard(lock);
 		const auto       path = Path();
 		std::ifstream    file(path);
 		if (!file) {
-			logs::info("No settings file at {}, using the defaults", path.string());
+			logs::info("No settings file at {}, using the defaults", Text(path));
 		} else {
 			try {
 				const auto root = json::parse(file);
 				Fields(values, [&](const char* a_key, auto& a_value) { Read(root, a_key, a_value); });
 				Clamp(values);
-				logs::info("Settings loaded from {}", path.string());
+				logs::info("Settings loaded from {}", Text(path));
 			} catch (const std::exception& e) {
-				logs::error("Settings file {} is broken ({}), using the defaults", path.string(), e.what());
+				logs::error("Settings file {} is broken ({}), using the defaults", Text(path), e.what());
 				values = {};
 			}
 		}
@@ -129,7 +136,7 @@ namespace Settings
 		std::filesystem::create_directories(path.parent_path(), error);
 		std::ofstream file(path, std::ios::trunc);
 		if (!file) {
-			logs::error("Can't write {}", path.string());
+			logs::error("Can't write {}", Text(path));
 			return;
 		}
 		file << root.dump(2);

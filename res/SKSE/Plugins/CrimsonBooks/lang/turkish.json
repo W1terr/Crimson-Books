@@ -28,6 +28,8 @@
   "The hands": "Eller",
   "Hold letters in the left hand": "Mektupları sol elde tut",
   "The same as the change grip key while you read a letter. It is remembered.": "Mektup okurken tutuş değiştirme tuşuyla aynıdır. Seçim hatırlanır.",
+  "Put it back where it lay": "Yerine geri koy",
+  "A book or note you read where it lies goes back to the same place when you are done. Off: the hands let it fall. When you are hit, it falls either way.": "Bulunduğu yerde okuduğun kitap veya not, işin bitince aynı yerine döner. Kapalı: eller onu yere bırakır. Vurulursan her durumda düşer.",
   "Animation speed": "Animasyon hızı",
   "How fast the hands take things out, open them and put them away.": "Ellerin eşyaları ne kadar hızlı çıkardığı, açtığı ve kaldırdığı.",
   "Attacked while reading": "Okurken saldırıya uğrama",
@@ -55,6 +57,7 @@
   "Take": "Al",
   "Drop": "Bırak",
   "Put away": "Kaldır",
+  "Put back": "Geri koy",
   "Mouse wheel": "Fare tekerleği",
   "Mouse": "Fare"
 }

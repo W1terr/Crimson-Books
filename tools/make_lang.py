@@ -213,6 +213,24 @@ T = {
         "O mesmo que a tecla de trocar de mão ao ler uma carta. A escolha é lembrada.",
         "편지를 읽는 동안 손 바꾸기 키를 누르는 것과 같습니다. 선택은 기억됩니다.",
         "Mektup okurken tutuş değiştirme tuşuyla aynıdır. Seçim hatırlanır."],
+    "Put it back where it lay": [
+        "Le remettre à sa place", "An seinen Platz zurücklegen", "Rimettilo al suo posto", "Devolverlo a su sitio",
+        "Odkładaj na miejsce", "Возвращать на место", "元の場所に戻す", "放回原處", "放回原处", "Повертати на місце",
+        "Devolver ao lugar", "제자리에 돌려놓기", "Yerine geri koy"],
+    "A book or note you read where it lies goes back to the same place when you are done. Off: the hands let it fall. When you are hit, it falls either way.": [
+        "Un livre ou une note lus là où ils se trouvent retournent à la même place quand vous avez fini. Désactivé : les mains les laissent tomber. Si vous êtes touché, ils tombent dans tous les cas.",
+        "Ein Buch oder eine Notiz, die du dort liest, wo sie liegt, kommt danach an dieselbe Stelle zurück. Aus: Die Hände lassen sie fallen. Wirst du getroffen, fällt sie in jedem Fall.",
+        "Un libro o una nota letti dove si trovano tornano nello stesso posto quando hai finito. Disattivato: le mani li lasciano cadere. Se vieni colpito, cadono comunque.",
+        "Un libro o una nota que lees donde está vuelve al mismo sitio cuando terminas. Desactivado: las manos lo dejan caer. Si te golpean, cae de todos modos.",
+        "Książka lub notatka czytana tam, gdzie leży, wraca potem na to samo miejsce. Wyłączone: dłonie ją upuszczają. Po trafieniu spada tak czy inaczej.",
+        "Книга или записка, прочитанная там, где лежит, возвращается на то же место, когда вы закончите. Выключено: руки её роняют. Если вас ударят, она упадёт в любом случае.",
+        "置いてある場所で読んだ本やメモは、読み終わると同じ場所に戻ります。オフ：手から落とします。攻撃を受けた場合は、どちらでも落とします。",
+        "在原處閱讀的書籍或筆記，讀完後會回到同一位置。關閉：雙手會讓它掉落。被擊中時，無論如何都會掉落。",
+        "在原处阅读的书籍或笔记，读完后会回到同一位置。关闭：双手会让它掉落。被击中时，无论如何都会掉落。",
+        "Книга чи записка, прочитана там, де лежить, повертається на те саме місце, коли ви закінчите. Вимкнено: руки її впускають. Якщо вас ударять, вона впаде в будь-якому разі.",
+        "Um livro ou nota lido onde está volta ao mesmo lugar quando você termina. Desligado: as mãos o deixam cair. Se você for atingido, ele cai de qualquer forma.",
+        "놓여 있는 자리에서 읽은 책이나 쪽지는 다 읽으면 같은 자리로 돌아갑니다. 끄면: 손에서 떨어뜨립니다. 공격을 받으면 어느 쪽이든 떨어집니다.",
+        "Bulunduğu yerde okuduğun kitap veya not, işin bitince aynı yerine döner. Kapalı: eller onu yere bırakır. Vurulursan her durumda düşer."],
     "Animation speed": [
         "Vitesse des animations", "Animationsgeschwindigkeit", "Velocità delle animazioni", "Velocidad de las animaciones",
         "Szybkość animacji", "Скорость анимации", "アニメーションの速さ", "動畫速度", "动画速度", "Швидкість анімації",
@@ -374,6 +392,9 @@ T = {
         "Lâcher", "Fallen lassen", "Lascia", "Soltar", "Upuść", "Бросить", "落とす", "丟下", "丢下", "Кинути", "Soltar", "떨어뜨리기", "Bırak"],
     "Put away": [
         "Ranger", "Wegstecken", "Riponi", "Guardar", "Schowaj", "Убрать", "しまう", "收起", "收起", "Сховати", "Guardar", "집어넣기", "Kaldır"],
+    "Put back": [
+        "Remettre", "Zurücklegen", "Rimetti", "Devolver", "Odłóż", "Положить", "戻す", "放回", "放回", "Покласти", "Devolver",
+        "돌려놓기", "Geri koy"],
     "Mouse wheel": [
         "Molette", "Mausrad", "Rotellina", "Rueda del ratón", "Kółko myszy", "Колесо мыши", "マウスホイール", "滑鼠滾輪", "鼠标滚轮",
         "Коліщатко миші", "Roda do mouse", "마우스 휠", "Fare tekerleği"],

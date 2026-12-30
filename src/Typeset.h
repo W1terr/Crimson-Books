@@ -78,7 +78,12 @@ namespace Typeset
 		const Font* Find(std::string_view a_name, bool a_bold = false) const;
 		Letter      FindLetter(const Font* a_font, char32_t a_code) const;
 
+		const Font* other{ nullptr };  // for letters no font of the game has
+
 	private:
+		const Glyph* Marked(const Font& a_font, char32_t a_code) const;
+
+		mutable std::map<std::pair<const Font*, char32_t>, std::optional<Glyph>> marked;  // letters put together
 		void                                                          ReadLibrary(const std::string& a_path, File a_file);
 		std::vector<std::unique_ptr<Font>>                            fonts;
 		std::map<std::string, std::pair<std::string, std::string>>    names;  // lower case: "$font" -> the font's name, style

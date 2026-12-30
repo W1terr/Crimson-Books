@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AnimClips.h"
+#include "PageFit.h"
 
 // The fingers behind a letter, for the hands and gloves you wear (FingerFit.h).
 namespace Fingers
@@ -22,4 +23,8 @@ namespace Fingers
 	// a_side: 0 left, 1 right; a_pose: the hand's pose while it holds the sheet
 	Turns Fit(RE::NiAVObject* a_root, int a_side, const AnimClips::Pose& a_pose, const Grip& a_grip);
 	void  Apply(AnimClips::Pose& a_pose, int a_side, const Turns& a_turns, float a_amount);
+
+	// An open book, held as in a_pose: where the left hand goes (the book's space) for what is worn on that arm not to come
+	// through the page.
+	RE::NiPoint3 FitLeftArm(RE::NiAVObject* a_root, const AnimClips::Pose& a_pose, const RE::NiPoint3& a_wrist, const RE::NiMatrix3& a_rotate);
 }

@@ -28,6 +28,8 @@
   "The hands": "雙手",
   "Hold letters in the left hand": "用左手拿信件",
   "The same as the change grip key while you read a letter. It is remembered.": "與閱讀信件時按換手鍵相同。會記住此選擇。",
+  "Put it back where it lay": "放回原處",
+  "A book or note you read where it lies goes back to the same place when you are done. Off: the hands let it fall. When you are hit, it falls either way.": "在原處閱讀的書籍或筆記，讀完後會回到同一位置。關閉：雙手會讓它掉落。被擊中時，無論如何都會掉落。",
   "Animation speed": "動畫速度",
   "How fast the hands take things out, open them and put them away.": "雙手取出、打開與收起物品的速度。",
   "Attacked while reading": "閱讀時遭到攻擊",
@@ -55,6 +57,7 @@
   "Take": "拿取",
   "Drop": "丟下",
   "Put away": "收起",
+  "Put back": "放回",
   "Mouse wheel": "滑鼠滾輪",
   "Mouse": "滑鼠"
 }

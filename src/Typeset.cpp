@@ -640,10 +640,93 @@ namespace Typeset
 		return a_name != "$SkyrimBooks" ? Find("$SkyrimBooks", a_bold) : fonts.empty() ? nullptr : fonts.front().get();
 	}
 
+	// The Turkish letters the game's western fonts lack: the font's own letter with the mark drawn to it.
+	const Glyph* Fonts::Marked(const Font& a_font, char32_t a_code) const
+	{
+		enum class Sign
+		{
+			kBreve,
+			kCedilla,
+			kDot
+		};
+		char32_t base = 0;
+		Sign     sign = Sign::kBreve;
+		switch (a_code) {
+		case 0x011E: base = U'G'; break;
+		case 0x011F: base = U'g'; break;
+		case 0x015E: base = U'S'; sign = Sign::kCedilla; break;
+		case 0x015F: base = U's'; sign = Sign::kCedilla; break;
+		case 0x0130: base = U'I'; sign = Sign::kDot; break;
+		default: return nullptr;
+		}
+		const auto [at, fresh] = marked.try_emplace({ &a_font, a_code });
+		if (!fresh) {
+			return at->second ? &*at->second : nullptr;
+		}
+		const auto plain = a_font.Find(base);
+		if (!plain || plain->edges.empty()) {
+			return nullptr;
+		}
+		Glyph glyph = *plain;
+		float left = FLT_MAX, right = -FLT_MAX, top = FLT_MAX, bottom = -FLT_MAX, area = 0.0f;
+		for (const auto& [from, to] : glyph.edges) {
+			left = std::min(left, from.x);
+			right = std::max(right, from.x);
+			top = std::min(top, from.y);
+			bottom = std::max(bottom, from.y);
+			area += from.x * to.y - to.x * from.y;
+		}
+		const float        middle = (left + right) * 0.5f;
+		std::vector<Point> shape;
+		if (sign == Sign::kBreve) {
+			// a bowl, thick in the middle
+			constexpr int   kSteps = 14;
+			constexpr float kHalf = 0.115f, kDeep = 0.085f, kThick = 0.055f, kGap = 0.045f;
+			const float     edge = top - kGap - kDeep;
+			for (int i = 0; i <= kSteps; ++i) {
+				const float t = -1.0f + 2.0f * static_cast<float>(i) / kSteps;
+				shape.push_back({ middle + t * kHalf, edge + kDeep * (1.0f - t * t) });
+			}
+			for (int i = kSteps; i >= 0; --i) {
+				const float t = -1.0f + 2.0f * static_cast<float>(i) / kSteps;
+				shape.push_back({ middle + t * kHalf * 0.86f, edge - 0.008f + (kDeep - kThick) * (1.0f - t * t) });
+			}
+		} else if (sign == Sign::kCedilla) {
+			// a short tail to the left, from the letter's foot
+			const float foot = bottom - 0.012f;
+			for (const auto& [x, y] : { Point{ -0.012f, 0.0f }, Point{ 0.040f, 0.0f }, Point{ 0.026f, 0.042f }, Point{ 0.066f, 0.062f }, Point{ 0.078f, 0.098f }, Point{ 0.060f, 0.138f },
+					 Point{ 0.014f, 0.168f }, Point{ -0.060f, 0.182f }, Point{ -0.066f, 0.164f }, Point{ -0.012f, 0.146f }, Point{ 0.012f, 0.120f }, Point{ 0.008f, 0.096f }, Point{ -0.034f, 0.078f } }) {
+				shape.push_back({ middle + x, foot + y });
+			}
+		} else {
+			// (a pen's dot stands on its corner)
+			constexpr float kHalf = 0.062f;
+			const float     y = top - 0.05f - kHalf;
+			shape = { { middle, y - kHalf }, { middle + kHalf, y }, { middle, y + kHalf }, { middle - kHalf, y } };
+		}
+		float own = 0.0f;
+		for (std::size_t i = 0; i < shape.size(); ++i) {
+			const auto& from = shape[i];
+			const auto& to = shape[(i + 1) % shape.size()];
+			own += from.x * to.y - to.x * from.y;
+		}
+		if ((own < 0.0f) != (area < 0.0f)) {
+			std::ranges::reverse(shape);  // (outlines count by the way they run)
+		}
+		for (std::size_t i = 0; i < shape.size(); ++i) {
+			glyph.edges.push_back({ shape[i], shape[(i + 1) % shape.size()] });
+		}
+		at->second = std::move(glyph);
+		return &*at->second;
+	}
+
 	Letter Fonts::FindLetter(const Font* a_font, char32_t a_code) const
 	{
 		if (a_font) {
 			if (const auto glyph = a_font->Find(a_code)) {
+				return { a_font, glyph };
+			}
+			if (const auto glyph = Marked(*a_font, a_code)) {
 				return { a_font, glyph };
 			}
 		}
@@ -666,7 +749,11 @@ namespace Typeset
 		}
 		// the typographic signs a font may lack
 		const char32_t plain = a_code == 0x2018 || a_code == 0x2019 ? U'\'' : a_code == 0x201C || a_code == 0x201D ? U'"' : a_code == 0x2013 || a_code == 0x2014 ? U'-' : 0;
-		return plain ? FindLetter(a_font, plain) : Letter{};
+		if (plain) {
+			return FindLetter(a_font, plain);
+		}
+		const auto glyph = other ? other->Find(a_code) : nullptr;
+		return glyph ? Letter{ other, glyph } : Letter{};
 	}
 
 	std::u32string Decode(std::string_view a_text, const std::string& a_language)
@@ -710,6 +797,21 @@ namespace Typeset
 		const auto language = Lower(a_language);
 		const bool cyrillic = language == "russian" || language == "ru" || language == "ukrainian" || language == "ua" || language == "bulgarian";
 		const bool central = language == "polish" || language == "pl" || language == "czech" || language == "cz" || language == "hungarian";
+		const bool turkish = language == "turkish" || language == "tr";
+		const auto western = [&](std::uint8_t a_code) -> char32_t {
+			if (turkish) {
+				switch (a_code) {
+				case 0xD0: return 0x011E;
+				case 0xDD: return 0x0130;
+				case 0xDE: return 0x015E;
+				case 0xF0: return 0x011F;
+				case 0xFD: return 0x0131;
+				case 0xFE: return 0x015F;
+				default: break;
+				}
+			}
+			return a_code < 0xA0 ? k1252[a_code - 0x80u] : static_cast<char32_t>(a_code);
+		};
 		text.clear();
 		for (const auto raw : a_text) {
 			const auto c = static_cast<std::uint8_t>(raw);
@@ -720,7 +822,7 @@ namespace Typeset
 			} else if (central) {
 				text += k1250[c - 0x80u];
 			} else {
-				text += c < 0xA0 ? k1252[c - 0x80u] : static_cast<char16_t>(c);
+				text += western(c);
 			}
 		}
 		return text;

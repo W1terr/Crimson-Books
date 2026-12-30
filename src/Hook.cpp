@@ -37,7 +37,8 @@ namespace Hook
 		}
 
 		// Moves the function's first instructions to a_to, as many as a far jump covers: 0 if one of them can't be moved.
-		std::size_t Move(std::uintptr_t a_function, std::byte* a_to)
+		// a_near: where the first instruction behind a near jump starts
+		std::size_t Move(std::uintptr_t a_function, std::byte* a_to, std::size_t& a_near)
 		{
 			std::size_t moved = 0;
 			while (moved < kFarJump) {
@@ -52,16 +53,19 @@ namespace Hook
 					return 0;  // (a jump or a call)
 				}
 				moved += static_cast<std::size_t>(next - from);
+				if (a_near < kNearJump) {
+					a_near = moved;
+				}
 			}
 			return moved;
 		}
 
-		void* AttachWithDetours(std::uintptr_t a_function, void* a_detour, const char* a_name)
+		bool AttachWithDetours(std::uintptr_t a_function, void* a_detour, void** a_original, const char* a_name)
 		{
-			auto original = reinterpret_cast<void*>(a_function);
+			*a_original = reinterpret_cast<void*>(a_function);
 			DetourTransactionBegin();
 			DetourUpdateThread(GetCurrentThread());
-			auto error = DetourAttach(&original, a_detour);
+			auto error = DetourAttach(a_original, a_detour);
 			if (error != NO_ERROR) {
 				DetourTransactionAbort();
 			} else {
@@ -69,45 +73,50 @@ namespace Hook
 			}
 			if (error != NO_ERROR) {
 				logs::error("Hook {} failed (Detours error {})", a_name, error);
-				return nullptr;
+				*a_original = nullptr;
+				return false;
 			}
 			logs::info("Hooked {} (short)", a_name);
-			return original;
+			return true;
 		}
 	}
 
 	// Detours moves only the instructions its own 5 byte jump covers, and the original goes on right behind them. Another mod
 	// that hooks the same function later with a 14 byte jump writes over that place, and the game crashes there (some builds of
 	// Improved Camera do, for the camera's field of view). So as many instructions are moved as the longest jump covers.
-	void* AttachTo(std::uintptr_t a_function, void* a_detour, const char* a_name)
+	bool AttachTo(std::uintptr_t a_function, void* a_detour, void** a_original, const char* a_name)
 	{
 		const auto code = static_cast<std::byte*>(SKSE::GetTrampoline().allocate(kMoved + 2 * kFarJump));
 		const auto ours = code + kMoved + kFarJump;
 		const auto distance = reinterpret_cast<std::intptr_t>(ours) - static_cast<std::intptr_t>(a_function + kNearJump);
 		const auto nearDistance = static_cast<std::int32_t>(distance);
 		if (distance != nearDistance) {
-			return AttachWithDetours(a_function, a_detour, a_name);
+			return AttachWithDetours(a_function, a_detour, a_original, a_name);
 		}
 
 		auto        original = JumpsTo(a_function);
 		const bool  hooked = original != 0;
-		const auto  moved = hooked ? kNearJump : Move(a_function, code);
+		std::size_t rest = 0;
+		const auto  moved = hooked ? (rest = kNearJump) : Move(a_function, code, rest);
 		if (moved == 0) {
-			return AttachWithDetours(a_function, a_detour, a_name);
+			return AttachWithDetours(a_function, a_detour, a_original, a_name);
 		}
 		if (!hooked) {
 			PutFarJump(code + moved, a_function + moved);
 			original = reinterpret_cast<std::uintptr_t>(code);
 		}
 		PutFarJump(ours, reinterpret_cast<std::uintptr_t>(a_detour));
+		*a_original = reinterpret_cast<void*>(original);
 
-		std::array<std::uint8_t, kMoved> patch;
-		patch.fill(0xCC);
+		// Only the instructions under the jump change. Those behind it stay as they are: another mod may bring its own copy of the
+		// first ones and go on right there.
+		std::array<std::uint8_t, kNearJump + kLongest> patch;
+		patch.fill(0x90);
 		patch[0] = 0xE9;
 		std::memcpy(patch.data() + 1, &nearDistance, sizeof(nearDistance));
-		REL::safe_write(a_function, patch.data(), moved);
-		FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(a_function), moved);
+		REL::safe_write(a_function, patch.data(), rest);
+		FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(a_function), rest);
 		logs::info("Hooked {}{}", a_name, hooked ? " (another mod's hook is there too)" : "");
-		return reinterpret_cast<void*>(original);
+		return true;
 	}
 }
