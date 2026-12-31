@@ -1,6 +1,7 @@
 #include "Overlays.h"
 
 #include "Hook.h"
+#include "ScreenMix.h"
 
 #include <Windows.h>
 
@@ -8,7 +9,9 @@ namespace Overlays
 {
 	namespace
 	{
-		std::atomic<bool> hidden{ false };
+		std::atomic<float> shown{ 1.0f };
+
+		bool Gone() { return shown.load() <= 0.0f; }
 
 		// ---- what mods draw through SKSE Menu Framework
 
@@ -21,12 +24,92 @@ namespace Overlays
 		std::array<std::atomic<Draw>, kElements> elements{};
 		std::mutex                               elementsLock;
 
+		// Half see-through: what an element has put into ImGui's lists gets that much of its alpha. (The start of ImDrawList: three
+		// vectors, the third one has the corners.)
+		struct Corner
+		{
+			std::array<float, 4> place;
+			std::uint32_t        color;
+		};
+		struct DrawList
+		{
+			std::array<std::byte, 32> others;
+			int                       count;
+			int                       room;
+			Corner*                   corners;
+		};
+		static_assert(sizeof(Corner) == 20 && offsetof(DrawList, corners) == 40);
+
+		using List = DrawList* (*)();
+		using End = void (*)();
+
+		List  screenLists[2]{};  // behind and in front of all windows
+		List  windowList = nullptr;
+		End   endWindow = nullptr;
+		End   endChild = nullptr;
+		float elementShown = 1.0f;  // the element that draws now, and what of its windows is done
+		std::vector<std::pair<DrawList*, int>> windowsDone;
+
+		void FadeFrom(DrawList& a_list, int a_first)
+		{
+			for (int i = std::max(a_first, 0); i < a_list.count; ++i) {
+				auto&      color = a_list.corners[i].color;
+				const auto alpha = static_cast<std::uint32_t>(static_cast<float>(color >> 24) * elementShown + 0.5f);
+				color = (color & 0x00FFFFFFu) | alpha << 24;
+			}
+		}
+
+		void FadeWindow()
+		{
+			const auto list = elementShown < 1.0f && windowList ? windowList() : nullptr;
+			if (!list) {
+				return;
+			}
+			auto done = std::ranges::find(windowsDone, list, &std::pair<DrawList*, int>::first);
+			if (done == windowsDone.end()) {
+				done = windowsDone.insert(done, { list, 0 });
+			}
+			FadeFrom(*list, done->second);
+			done->second = list->count;
+		}
+
+		void EndWindow()
+		{
+			FadeWindow();
+			endWindow();
+		}
+		void EndChild()
+		{
+			FadeWindow();
+			endChild();
+		}
+
 		template <std::size_t N>
 		void __stdcall DrawElement()
 		{
-			if (const auto draw = elements[N].load(); draw && !hidden.load()) {
-				draw();
+			const auto  draw = elements[N].load();
+			const float share = shown.load();
+			if (!draw || share <= 0.0f) {
+				return;
 			}
+			if (share >= 1.0f) {
+				draw();
+				return;
+			}
+			std::array<int, std::size(screenLists)> before{};
+			for (std::size_t i = 0; i < before.size(); ++i) {
+				const auto list = screenLists[i] ? screenLists[i]() : nullptr;
+				before[i] = list ? list->count : 0;
+			}
+			windowsDone.clear();
+			elementShown = share;
+			draw();
+			for (std::size_t i = 0; i < before.size(); ++i) {
+				if (const auto list = screenLists[i] ? screenLists[i]() : nullptr) {
+					FadeFrom(*list, before[i]);
+				}
+			}
+			elementShown = 1.0f;
 		}
 
 		constexpr auto kDrawElement = []<std::size_t... N>(std::index_sequence<N...>) {
@@ -36,7 +119,7 @@ namespace Overlays
 		std::int64_t RegisterDetour(Draw a_draw)
 		{
 			const auto module = Hook::ModuleOf(reinterpret_cast<const void*>(a_draw));
-			if (!module || module == Hook::ModuleOf(&hidden)) {
+			if (!module || module == Hook::ModuleOf(&shown)) {
 				return registerElement(a_draw);
 			}
 			const auto name = Hook::NameOf(module);
@@ -65,21 +148,21 @@ namespace Overlays
 		constexpr std::size_t kPostDisplay = 0x06;
 
 		bool between = false;  // (main thread) in other mods' hooks
-		bool shown = true;     // what the answer really is
+		bool showing = true;   // what the answer really is
 
 		template <class F>
 		void Outside(F&& a_func)
 		{
-			const auto ui = hidden.load() ? RE::UI::GetSingleton() : nullptr;
+			const auto ui = Gone() ? RE::UI::GetSingleton() : nullptr;
 			if (!ui || between) {
 				a_func();
 				return;
 			}
-			shown = ui->IsShowingMenus();
+			showing = ui->IsShowingMenus();
 			between = true;
 			ui->ShowMenus(false);
 			a_func();
-			ui->ShowMenus(shown);
+			ui->ShowMenus(showing);
 			between = false;
 		}
 
@@ -92,7 +175,7 @@ namespace Overlays
 				return;
 			}
 			between = false;
-			ui->ShowMenus(shown);
+			ui->ShowMenus(showing);
 			a_func();
 			ui->ShowMenus(false);
 			between = true;
@@ -114,12 +197,50 @@ namespace Overlays
 		{
 			Outside([&] { outerAdvance(a_menu, a_interval, a_time); });
 		}
+		// While it all fades they draw as always, and the picture from before is laid over that; the game's own part in the middle
+		// of it isn't touched.
+		ScreenMix mix;
+		ScreenMix layerMix;
+		bool      mixing = false;  // in other mods' hooks
+		bool      used = false;
+
+		ID3D11DeviceContext* Context()
+		{
+			const auto renderer = RE::BSGraphics::Renderer::GetSingleton();
+			return renderer ? reinterpret_cast<ID3D11DeviceContext*>(renderer->GetRuntimeData().context) : nullptr;
+		}
+
 		void InnerDisplay(RE::IMenu* a_menu)
 		{
+			if (mixing) {
+				mix.Mix(1.0f - shown.load());
+				innerDisplay(a_menu);
+				mix.Keep(Context());
+				return;
+			}
 			Inside([&] { innerDisplay(a_menu); });
 		}
 		void OuterDisplay(RE::IMenu* a_menu)
 		{
+			const float share = shown.load();
+			const bool  fades = share > 0.0f && share < 1.0f && !mixing;
+			const bool  kept = fades && mix.Keep(Context());
+			if (static bool told = false; fades && !std::exchange(told, true)) {
+				logs::info("What other mods draw on the HUD {}", kept ? "fades with it" : "can't fade here: it goes and comes at once");
+			}
+			if (kept) {
+				used = true;
+				mixing = true;
+				outerDisplay(a_menu);
+				mixing = false;
+				mix.Mix(1.0f - share);
+				return;
+			}
+			if (used && share >= 1.0f) {
+				used = false;
+				mix.Drop();
+				layerMix.Drop();
+			}
 			Outside([&] { outerDisplay(a_menu); });
 		}
 
@@ -134,26 +255,33 @@ namespace Overlays
 
 		bool outside = false;
 
-		// ---- menus without a movie: they draw in their own PostDisplay
+		// ---- mods' own menus: they draw in their PostDisplay (some show themselves again every frame, so it isn't left to them)
 
 		struct Layer
 		{
 			std::atomic<std::uintptr_t> table{ 0 };
 			Display                     draw{ nullptr };
 		};
-		std::array<Layer, 16>                   layers;  // one for each class
-		std::array<std::atomic<RE::IMenu*>, 16> gone{};
+		std::array<Layer, 64>                   layers;  // one for each class
+		std::array<std::atomic<RE::IMenu*>, 64> gone{};
 		std::mutex                              layersLock;
 
 		void DisplayLayer(RE::IMenu* a_menu)
 		{
-			if (hidden.load() && std::ranges::any_of(gone, [&](const auto& a_gone) { return a_gone.load() == a_menu; })) {
+			const float share = shown.load();
+			const bool  fades = share < 1.0f && std::ranges::any_of(gone, [&](const auto& a_gone) { return a_gone.load() == a_menu; });
+			if (fades && share <= 0.0f) {
 				return;
 			}
 			const auto table = *reinterpret_cast<const std::uintptr_t*>(a_menu);
 			for (const auto& layer : layers) {
 				if (layer.table.load() == table) {
+					const bool kept = fades && !a_menu->uiMovie && layerMix.Keep(Context());
 					layer.draw(a_menu);
+					if (kept) {
+						used = true;
+						layerMix.Mix(1.0f - share);
+					}
 					return;
 				}
 			}
@@ -185,6 +313,17 @@ namespace Overlays
 		if (function) {
 			Hook::AttachTo(reinterpret_cast<std::uintptr_t>(function), reinterpret_cast<void*>(&RegisterDetour), reinterpret_cast<void**>(&registerElement),
 				"SKSE Menu Framework's screen elements");
+			const auto find = [&](const char* a_name) { return GetProcAddress(module, a_name); };
+			screenLists[0] = reinterpret_cast<List>(find("igGetBackgroundDrawList_Nil"));
+			screenLists[1] = reinterpret_cast<List>(find("igGetForegroundDrawList_Nil"));
+			windowList = reinterpret_cast<List>(find("igGetWindowDrawList"));
+			const auto attach = [&](const char* a_name, End a_ours, End& a_original) {
+				if (const auto end = find(a_name); end && windowList) {
+					Hook::AttachTo(reinterpret_cast<std::uintptr_t>(end), reinterpret_cast<void*>(a_ours), reinterpret_cast<void**>(&a_original), a_name);
+				}
+			};
+			attach("igEnd", &EndWindow, endWindow);
+			attach("igEndChild", &EndChild, endChild);
 		}
 	}
 
@@ -192,7 +331,7 @@ namespace Overlays
 	{
 		const auto table = *reinterpret_cast<const std::uintptr_t*>(&a_menu);
 		const auto module = Hook::ModuleOf(reinterpret_cast<const void*>(table));
-		if (!module || module == GetModuleHandleW(nullptr) || module == Hook::ModuleOf(&hidden)) {
+		if (!module || module == GetModuleHandleW(nullptr) || module == Hook::ModuleOf(&shown)) {
 			return false;  // (the game's own)
 		}
 		const std::scoped_lock lock(layersLock);
@@ -217,12 +356,12 @@ namespace Overlays
 		}
 	}
 
-	void Set(bool a_hidden) { hidden = a_hidden; }
+	void Set(float a_shown) { shown = a_shown; }
 
 	void Tick()
 	{
 		// (only now has every mod put its hooks in place)
-		if (hidden.load() && !outside) {
+		if (shown.load() < 1.0f && !outside) {
 			outside = true;
 			const auto table = REL::Relocation<std::uintptr_t>{ RE::VTABLE_HUDMenu[0] }.address();
 			Replace(table, kAdvanceMovie, outerAdvance, &OuterAdvance);

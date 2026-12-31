@@ -6,6 +6,6 @@ namespace HudMode
 {
 	void Install();  // data loaded
 
-	void Set(bool a_reading);  // any thread
-	void Tick();               // once a frame, main thread
+	void Set(bool a_reading, float a_shown);  // a_shown: 1 = all of it is seen, 0 = only what it has to tell; any thread
+	void Tick();                               // once a frame, main thread
 }

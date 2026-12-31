@@ -49,7 +49,7 @@ namespace
 
 SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* a_skse)
 {
-	SKSE::Init(a_skse, { .trampoline = true, .trampolineSize = 1024 });
+	SKSE::Init(a_skse, { .trampoline = true, .trampolineSize = 1536 });
 	logs::info("Crimson Books {} loading, game {}", SKSE::PluginDeclaration::GetSingleton()->GetVersion().string(), REL::Module::get().version().string());
 	if (REL::Module::IsVR()) {
 		// (the hands are the player's own there, and the VR address library lacks functions the reading needs)

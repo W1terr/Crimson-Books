@@ -436,6 +436,35 @@ namespace Typeset
 			return text;
 		}
 
+		// ---- where a line may end
+
+		// languages without spaces: the line ends behind any letter
+		bool Wide(char32_t a_code) { return (a_code >= 0x2E80 && a_code < 0xFB00) || (a_code >= 0xFF00 && a_code < 0xFFF0); }
+
+		// ... but no line starts with one of these, or ends with one of those
+		bool Closing(char32_t a_code)
+		{
+			static constexpr std::u32string_view kSigns = U"!),.:;?]}\u2019\u201D\u2025\u2026\u3001\u3002\u3005\u3009\u300B\u300D\u300F\u3011\u3015\u3017"
+														  U"\u3041\u3043\u3045\u3047\u3049\u3063\u3083\u3085\u3087\u308E\u309B\u309C\u309D\u309E"
+														  U"\u30A1\u30A3\u30A5\u30A7\u30A9\u30C3\u30E3\u30E5\u30E7\u30EE\u30F5\u30F6\u30FB\u30FC\u30FD\u30FE"
+														  U"\uFF01\uFF09\uFF0C\uFF0E\uFF1A\uFF1B\uFF1F\uFF3D\uFF5D\uFF61\uFF63\uFF64\uFF70"sv;
+			return kSigns.contains(a_code);
+		}
+		bool Opening(char32_t a_code)
+		{
+			static constexpr std::u32string_view kSigns = U"([{\u2018\u201C\u3008\u300A\u300C\u300E\u3010\u3014\u3016\uFF08\uFF3B\uFF5B\uFF62"sv;
+			return kSigns.contains(a_code);
+		}
+
+		// (0: a picture)
+		bool MayBreak(char32_t a_before, char32_t a_after)
+		{
+			if (!a_before || !a_after || (Space(a_before) && a_before != 0xA0) || a_before == U'-' || a_before == 0x2013 || a_before == 0x2014) {
+				return true;
+			}
+			return (Wide(a_before) || Wide(a_after)) && !Closing(a_after) && !Opening(a_before);
+		}
+
 		bool PageBreak(const Paragraph& a_paragraph)
 		{
 			std::string line;
@@ -487,7 +516,7 @@ namespace Typeset
 		return &glyph;
 	}
 
-	void Fonts::ReadLibrary(const std::string& a_path, File a_raw)
+	void Fonts::ReadLibrary(const std::string& a_path, File a_raw, const std::function<void(const std::string&)>& a_warn)
 	{
 		if (a_raw.size() < 21 || a_raw[1] != 'W' && a_raw[1] != 'F' || a_raw[2] != 'S' && a_raw[2] != 'X') {
 			throw std::runtime_error(std::format("{} is no .swf file", a_path));
@@ -514,6 +543,9 @@ namespace Typeset
 			}
 			if (tag == 0) {
 				break;
+			}
+			if (tag == 1005) {
+				a_warn(std::format("{} has a font packed in a way that can't be read", a_path));
 			}
 			if (tag == 48 || tag == 75) {
 				auto        font = std::make_unique<Font>();
@@ -563,22 +595,45 @@ namespace Typeset
 	{
 		fonts.clear();
 		names.clear();
+		// (the game's files have short names for the languages, its setting has long ones)
 		const auto language = Lower(a_language);
-		auto       list = language.empty() || language == "english" ? File{} : a_read(std::format("Interface\\FontConfig_{}.txt", a_language));
-		if (list.empty()) {
-			list = a_read("Interface\\FontConfig.txt");
+		const auto brief = language == "japanese" ? "ja" : language == "chinese" ? "cn" : language == "russian" ? "ru" : language == "polish" ? "pl" : "";
+		for (const auto& name : { std::string(brief), language }) {
+			if (name.empty() || name == "english") {
+				continue;
+			}
+			if (const auto list = a_read(std::format("Interface\\FontConfig_{}.txt", name)); !list.empty()) {
+				ReadList(list, a_read, a_warn);
+				break;
+			}
 		}
+		// no list of its own, or its fonts can't be read: the common one
+		if (!Has("$SkyrimBooks")) {
+			auto list = a_read("Interface\\FontConfig.txt");
+			if (list.empty()) {
+				a_warn("the game's font list (Interface\\FontConfig.txt) wasn't found");
+				constexpr auto kEnglish = "fontlib \"Interface\\fonts_en.swf\""sv;
+				list.assign(kEnglish.begin(), kEnglish.end());
+			}
+			ReadList(list, a_read, a_warn);
+		}
+	}
+
+	bool Fonts::Has(std::string_view a_name) const
+	{
+		const auto mapped = names.find(Lower(a_name));
+		return mapped != names.end() && std::ranges::any_of(fonts, [&](const auto& a_font) { return Lower(a_font->name) == Lower(mapped->second.first); });
+	}
+
+	void Fonts::ReadList(const File& a_list, const ReadFile& a_read, const std::function<void(const std::string&)>& a_warn)
+	{
 		std::string text;
-		if (list.size() > 2 && list[0] == 0xFF && list[1] == 0xFE) {
-			for (std::size_t i = 2; i + 1 < list.size(); i += 2) {
-				text += list[i + 1] ? '?' : static_cast<char>(list[i]);
+		if (a_list.size() > 2 && a_list[0] == 0xFF && a_list[1] == 0xFE) {
+			for (std::size_t i = 2; i + 1 < a_list.size(); i += 2) {
+				text += a_list[i + 1] ? '?' : static_cast<char>(a_list[i]);
 			}
 		} else {
-			text.assign(list.begin(), list.end());
-		}
-		if (text.empty()) {
-			a_warn("the game's font list (Interface\\FontConfig.txt) wasn't found");
-			text = "fontlib \"Interface\\fonts_en.swf\"";
+			text.assign(a_list.begin(), a_list.end());
 		}
 		std::vector<std::string> libraries;
 		for (std::size_t at = 0; at < text.size();) {
@@ -613,7 +668,7 @@ namespace Typeset
 					a_warn(std::format("{} of the font list wasn't found", path));
 					continue;
 				}
-				ReadLibrary(path, std::move(file));
+				ReadLibrary(path, std::move(file), a_warn);
 			} catch (const std::exception& error) {
 				a_warn(std::format("{}: {}", path, error.what()));
 			}
@@ -722,8 +777,14 @@ namespace Typeset
 
 	Letter Fonts::FindLetter(const Font* a_font, char32_t a_code) const
 	{
+		// (some Asian fonts list letters they have no outline for: another one may have it)
+		const bool blank = a_code < 0x2E80 || a_code == 0x3000;
+		const auto drawn = [&](const Font* a_from) {
+			const auto glyph = a_from ? a_from->Find(a_code) : nullptr;
+			return glyph && (blank || !glyph->edges.empty()) ? glyph : nullptr;
+		};
 		if (a_font) {
-			if (const auto glyph = a_font->Find(a_code)) {
+			if (const auto glyph = drawn(a_font)) {
 				return { a_font, glyph };
 			}
 			if (const auto glyph = Marked(*a_font, a_code)) {
@@ -733,17 +794,22 @@ namespace Typeset
 		if (a_code == 0xA0) {
 			return FindLetter(a_font, U' ');
 		}
-		if (a_code == U'\t' || a_code < 0x20 || (a_code >= 0x200B && a_code <= 0x200F) || a_code == 0xFEFF) {
+		if (a_code == 0x3000) {
+			// (a letter's width of nothing)
+			static const Glyph kWideSpace{ {}, 1.0f };
+			return { a_font, &kWideSpace };
+		}
+		if (a_code == U'\t' || a_code < 0x20 || a_code == 0xAD || (a_code >= 0x200B && a_code <= 0x200F) || a_code == 0xFEFF) {
 			return {};
 		}
 		for (const auto name : { "$SkyrimBooks", "$HandwrittenFont", "$EverywhereMediumFont", "$EverywhereFont" }) {
 			const auto font = Find(name);
-			if (const auto glyph = font ? font->Find(a_code) : nullptr) {
+			if (const auto glyph = drawn(font)) {
 				return { font, glyph };
 			}
 		}
 		for (const auto& font : fonts) {
-			if (const auto glyph = font->Find(a_code)) {
+			if (const auto glyph = drawn(font.get())) {
 				return { font.get(), glyph };
 			}
 		}
@@ -752,32 +818,37 @@ namespace Typeset
 		if (plain) {
 			return FindLetter(a_font, plain);
 		}
-		const auto glyph = other ? other->Find(a_code) : nullptr;
+		const auto glyph = drawn(other);
 		return glyph ? Letter{ other, glyph } : Letter{};
 	}
 
 	std::u32string Decode(std::string_view a_text, const std::string& a_language)
 	{
-		std::u32string text;
+		std::u32string           text;
+		std::vector<std::size_t> strange;  // bytes that aren't UTF-8: where in the text they are
+		std::size_t              letters = 0;  // of more than one byte
 		text.reserve(a_text.size());
-		bool valid = true;
-		for (std::size_t i = 0; i < a_text.size() && valid;) {
+		for (std::size_t i = 0; i < a_text.size();) {
 			const auto        c = static_cast<std::uint8_t>(a_text[i]);
 			const std::size_t more = c < 0x80 ? 0 : c >= 0xC2 && c < 0xE0 ? 1 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xF0 && c < 0xF5 ? 3 : 9;
-			if (more == 9 || i + more >= a_text.size() + (more == 0 ? 1 : 0)) {
-				valid = false;
-				break;
-			}
-			char32_t code = more == 0 ? c : c & (0x3Fu >> more);
-			for (std::size_t k = 1; k <= more; ++k) {
+			bool              valid = more != 9 && i + more < a_text.size();
+			char32_t          code = more == 0 ? c : c & (0x3Fu >> more);
+			for (std::size_t k = 1; valid && k <= more; ++k) {
 				const auto next = static_cast<std::uint8_t>(a_text[i + k]);
-				valid = valid && (next & 0xC0) == 0x80;
+				valid = (next & 0xC0) == 0x80;
 				code = code << 6 | (next & 0x3Fu);
 			}
+			if (!valid) {
+				strange.push_back(text.size());
+				text += c;
+				++i;
+				continue;
+			}
 			text += code;
+			letters += more > 0 ? 1 : 0;
 			i += more + 1;
 		}
-		if (valid) {
+		if (strange.empty()) {
 			return text;
 		}
 		static constexpr std::array<char16_t, 32> k1252{ 0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
@@ -812,18 +883,18 @@ namespace Typeset
 			}
 			return a_code < 0xA0 ? k1252[a_code - 0x80u] : static_cast<char32_t>(a_code);
 		};
+		const auto old = [&](std::uint8_t a_code) -> char32_t {
+			return a_code < 0x80 ? a_code : cyrillic ? (a_code >= 0xC0 ? static_cast<char32_t>(0x0410 + a_code - 0xC0) : k1251[a_code - 0x80u]) : central ? k1250[a_code - 0x80u] : western(a_code);
+		};
+		if (letters > strange.size() * 4) {
+			for (const auto at : strange) {
+				text[at] = old(static_cast<std::uint8_t>(text[at]));
+			}
+			return text;
+		}
 		text.clear();
 		for (const auto raw : a_text) {
-			const auto c = static_cast<std::uint8_t>(raw);
-			if (c < 0x80) {
-				text += c;
-			} else if (cyrillic) {
-				text += c >= 0xC0 ? static_cast<char32_t>(0x0410 + c - 0xC0) : k1251[c - 0x80u];
-			} else if (central) {
-				text += k1250[c - 0x80u];
-			} else {
-				text += western(c);
-			}
+			text += old(static_cast<std::uint8_t>(raw));
 		}
 		return text;
 	}
@@ -914,7 +985,6 @@ namespace Typeset
 			}
 			std::vector<Placed> line;
 			float               taken = 0.0f;
-			std::size_t         cut = 0;  // the line may end before it
 			for (const auto& item : paragraph.items) {
 				Placed placed{ item };
 				if (item.code) {
@@ -925,25 +995,21 @@ namespace Typeset
 					placed.width = text.plates[item.plate].width;
 				}
 				const bool space = item.code && Space(item.code) && item.code != 0xA0;
-				// (languages without spaces break anywhere)
-				if (!item.code || (item.code >= 0x2E80 && item.code < 0xFB00)) {
-					cut = line.size();
-				}
 				if (!space && taken + placed.width > width && !line.empty()) {
-					const auto at = cut > 0 ? cut : line.size();
+					auto at = line.size();
+					while (at > 0 && !MayBreak(line[at - 1].item.code, at < line.size() ? line[at].item.code : item.code)) {
+						--at;
+					}
+					at = at > 0 ? at : line.size();
 					put(std::span(line).first(at), paragraph, false);
 					line.erase(line.begin(), line.begin() + static_cast<std::ptrdiff_t>(at));
 					taken = 0.0f;
 					for (const auto& left : line) {
 						taken += left.width;
 					}
-					cut = 0;
 				}
 				line.push_back(placed);
 				taken += placed.width;
-				if (space || item.code == U'-' || item.code == 0x2013 || item.code == 0x2014 || !item.code || (item.code >= 0x2E80 && item.code < 0xFB00)) {
-					cut = line.size();
-				}
 			}
 			put(line, paragraph, true);
 		}

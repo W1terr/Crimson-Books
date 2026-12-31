@@ -21,6 +21,12 @@ namespace Settings
 		float lookAround{ 1.0f };  // how far the camera goes with the mouse (0 = not at all)
 		bool  leftShoulder{ false };  // 3rd person: the camera is over the left shoulder (the swap key changes it)
 
+		// the camera higher or lower than normal (units, over the shoulder; at the eyes a small part of it)
+		bool  adjustCamera{ false };
+		float cameraBooks{ 0.0f };
+		float cameraNotes{ 0.0f };  // notes, letters and treasure maps
+		float cameraTomes{ 0.0f };
+
 		bool leftHand{ false };  // letters are held in the left hand (the change grip key turns it round)
 
 		// how fast the hands take things out, open them and put them away (1 = normal)

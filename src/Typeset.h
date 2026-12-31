@@ -69,7 +69,7 @@ namespace Typeset
 	class Fonts
 	{
 	public:
-		// the game's font list (Interface\FontConfig.txt, or its language's); what is wrong with it goes to a_warn
+		// the game's font list (Interface\FontConfig.txt, or its language's: FontConfig_ja.txt); what is wrong with it goes to a_warn
 		void Load(const ReadFile& a_read, const std::string& a_language, const std::function<void(const std::string&)>& a_warn);
 		bool Empty() const { return fonts.empty(); }
 		std::size_t Count() const { return fonts.size(); }
@@ -84,12 +84,14 @@ namespace Typeset
 		const Glyph* Marked(const Font& a_font, char32_t a_code) const;
 
 		mutable std::map<std::pair<const Font*, char32_t>, std::optional<Glyph>> marked;  // letters put together
-		void                                                          ReadLibrary(const std::string& a_path, File a_file);
+		void                                                          ReadList(const File& a_list, const ReadFile& a_read, const std::function<void(const std::string&)>& a_warn);
+		void                                                          ReadLibrary(const std::string& a_path, File a_file, const std::function<void(const std::string&)>& a_warn);
+		bool                                                          Has(std::string_view a_name) const;  // it leads to a font that was read
 		std::vector<std::unique_ptr<Font>>                            fonts;
 		std::map<std::string, std::pair<std::string, std::string>>    names;  // lower case: "$font" -> the font's name, style
 	};
 
-	// UTF-8 where it is valid, else the old code page of the language
+	// UTF-8 where it is valid (a few bytes that aren't don't matter), else the old code page of the language
 	std::u32string Decode(std::string_view a_text, const std::string& a_language);
 
 	struct Page

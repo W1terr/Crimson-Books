@@ -38,6 +38,10 @@ namespace Settings
 			a_fn("firstPerson", a_v.firstPerson);
 			a_fn("lookAround", a_v.lookAround);
 			a_fn("leftShoulder", a_v.leftShoulder);
+			a_fn("adjustCamera", a_v.adjustCamera);
+			a_fn("cameraBooks", a_v.cameraBooks);
+			a_fn("cameraNotes", a_v.cameraNotes);
+			a_fn("cameraTomes", a_v.cameraTomes);
 			a_fn("leftHand", a_v.leftHand);
 			a_fn("animationSpeed", a_v.animationSpeed);
 			a_fn("flipNotes", a_v.flipNotes);
@@ -63,6 +67,9 @@ namespace Settings
 			a_v.hintSize = Step(a_v.hintSize, 0.05f, 0.5f, 2.0f);
 			a_v.padButtons = std::clamp(a_v.padButtons, 0, 2);
 			a_v.lookAround = Step(a_v.lookAround, 0.05f, 0.0f, 1.5f);
+			for (const auto height : { &a_v.cameraBooks, &a_v.cameraNotes, &a_v.cameraTomes }) {
+				*height = Step(*height, 1.0f, -60.0f, 60.0f);
+			}
 			a_v.animationSpeed = Step(a_v.animationSpeed, 0.05f, 0.3f, 3.0f);
 		}
 

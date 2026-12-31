@@ -12,6 +12,7 @@ namespace HudMode
 		constexpr auto kShowElements = "_root.HUDMovieBaseInstance.ShowElements";
 
 		std::atomic<bool> reading{ false };
+		std::atomic<bool> quiet{ false };    // reading, and what goes has faded away
 		std::atomic<bool> refresh{ false };  // the crosshair is told to the HUD again
 
 		template <class F>
@@ -24,6 +25,47 @@ namespace HudMode
 					func(*menu->uiMovie);
 				}
 			});
+		}
+
+		// What the mode hides fades first. Each part keeps its own alpha in itself (kWhole): other mods set these too, and the one
+		// that isn't what was last written (kLast) is the new one of theirs.
+		constexpr auto kWhole = "crimsonBooksWhole";
+		constexpr auto kLast = "crimsonBooksLast";
+
+		std::optional<double> Number(const RE::GFxValue& a_of, const char* a_name)
+		{
+			RE::GFxValue value;
+			return a_of.GetMember(a_name, &value) && value.IsNumber() ? std::optional(value.GetNumber()) : std::nullopt;
+		}
+
+		void FadeParts(RE::GFxMovieView& a_movie, double a_shown)
+		{
+			RE::GFxValue parts;
+			if (!a_movie.GetVariable(&parts, "_root.HUDMovieBaseInstance.HudElements") || !parts.IsArray()) {
+				return;
+			}
+			for (std::uint32_t i = 0; i < parts.GetArraySize(); ++i) {
+				RE::GFxValue part;
+				if (!parts.GetElement(i, &part) || !part.IsDisplayObject() || part.HasMember(kMode)) {
+					continue;
+				}
+				const auto alpha = Number(part, "_alpha");
+				const auto last = Number(part, kLast);
+				if (!alpha || (!last && a_shown >= 1.0)) {
+					continue;
+				}
+				const bool   ours = last && std::abs(*alpha - *last) <= 1.0;
+				const double whole = ours ? Number(part, kWhole).value_or(100.0) : *alpha;
+				if (a_shown >= 1.0) {
+					part.SetMember("_alpha", whole);
+					part.DeleteMember(kWhole);
+					part.DeleteMember(kLast);
+				} else {
+					part.SetMember("_alpha", whole * a_shown);
+					part.SetMember(kWhole, whole);
+					part.SetMember(kLast, whole * a_shown);
+				}
+			}
 		}
 
 		bool Show(RE::GFxMovieView& a_movie, bool a_on)
@@ -61,7 +103,7 @@ namespace HudMode
 		{
 			static RE::UI_MESSAGE_RESULTS thunk(RE::HUDMenu* a_menu, RE::UIMessage& a_message)
 			{
-				if (reading.load() && a_message.type == RE::UI_MESSAGE_TYPE::kUpdate && a_message.data) {
+				if (quiet.load() && a_message.type == RE::UI_MESSAGE_TYPE::kUpdate && a_message.data) {
 					if (const auto data = skyrim_cast<RE::HUDData*>(a_message.data)) {
 						switch (data->type.get()) {
 						case RE::HUD_MESSAGE_TYPE::kSetCrosshairTarget:
@@ -90,16 +132,26 @@ namespace HudMode
 		ProcessMessage::func = table.write_vfunc(0x04, ProcessMessage::thunk);
 	}
 
-	void Set(bool a_reading)
+	void Set(bool a_reading, float a_shown)
 	{
+		const bool gone = a_reading && a_shown <= 0.0f;
+		if (quiet.exchange(gone) != gone) {
+			refresh = true;
+		}
+		OnUIThread([gone, a_shown](RE::GFxMovieView& a_movie) {
+			static bool in = false;  // the mode
+			if (gone != in) {
+				in = gone;
+				if (!Show(a_movie, gone)) {
+					logs::warn("The HUD has no ShowElements: it stays as it is while you read");
+				}
+			}
+			// (hidden by the mode now: the alphas can be the mods' own again)
+			FadeParts(a_movie, gone ? 1.0 : static_cast<double>(a_shown));
+		});
 		if (reading.exchange(a_reading) == a_reading) {
 			return;
 		}
-		OnUIThread([a_reading](RE::GFxMovieView& a_movie) {
-			if (!Show(a_movie, a_reading)) {
-				logs::warn("The HUD has no ShowElements: it stays as it is while you read");
-			}
-		});
 		if (const auto api = Selection()) {
 			if (a_reading) {
 				api->HideSelectionWidget(kSource);
@@ -107,7 +159,6 @@ namespace HudMode
 				api->ShowSelectionWidget(kSource);
 			}
 		}
-		refresh = true;
 	}
 
 	void Tick()
@@ -118,12 +169,12 @@ namespace HudMode
 				player->UpdateCrosshairs();
 			}
 		}
-		if (!reading.load()) {
+		if (!quiet.load()) {
 			return;
 		}
 		// a menu or a mod may have put another mode on top of ours
 		OnUIThread([](RE::GFxMovieView& a_movie) {
-			if (!reading.load()) {
+			if (!quiet.load()) {
 				return;  // (over since this was asked)
 			}
 			RE::GFxValue modes;

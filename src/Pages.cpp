@@ -152,7 +152,6 @@ namespace Pages
 			auto* const setting = RE::GetINISetting("sLanguage:General");
 			language = setting && setting->GetType() == RE::Setting::Type::kString && setting->GetString() ? setting->GetString() : "english";
 			fonts.Load(ReadGameFile, language, [](const std::string& a_warning) { logs::info("Fonts: {}", a_warning); });
-			fonts.other = SystemFont::Get(language);
 			logs::info("Pages: {} fonts of the game read in {} ms (language {})", fonts.Count(),
 				std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count(), language);
 			if (fonts.Empty()) {
@@ -223,7 +222,9 @@ namespace Pages
 				setting.left = 20.0f;
 				setting.top = 10.0f;
 			}
-			next->pages = Typeset::SetPages(Typeset::Decode(next->book.text, language), setting, fonts, ReadImage);
+			const auto text = Typeset::Decode(next->book.text, language);
+			fonts.other = SystemFont::For(text, language);
+			next->pages = Typeset::SetPages(text, setting, fonts, ReadImage);
 			if (next->book.note) {
 				while (next->pages.size() > 1 && next->pages.front().Empty()) {
 					next->pages.erase(next->pages.begin());
@@ -234,8 +235,13 @@ namespace Pages
 			next->srgb = paperSrgb;
 			laid = next;
 			std::size_t letters = 0;
+			std::size_t others = 0;
 			for (const auto& page : next->pages) {
 				letters += page.marks.size();
+				others += static_cast<std::size_t>(std::ranges::count_if(page.marks, [](const auto& a_mark) { return a_mark.letter.font == fonts.other; }));
+			}
+			if (others > 0) {
+				logs::info("Pages: {} of the letters aren't in the game's fonts, they are in Windows' own", others);
 			}
 			logs::info("Pages: {} set in {} ms: {} pages, {} letters", next->book.name,
 				std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count(), next->pages.size(), letters);

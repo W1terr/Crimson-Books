@@ -12,6 +12,7 @@
 #include "Hints.h"
 #include "Hook.h"
 #include "HudMode.h"
+#include "Idles.h"
 #include "ImprovedCamera.h"
 #include "Keys.h"
 #include "MathUtil.h"
@@ -129,6 +130,8 @@ namespace Reader
 		// The view is from above the body's own eyes: the hand that turns a page comes up to 12 from those, and the game draws nothing
 		// closer than 15. From here even the thickest gauntlets stay further away (164 of them measured).
 		constexpr NiPoint3 kEyesFromHead{ 0.0f, 5.5f, 14.2f };  // from the head bone, the body's own axes
+		constexpr float    kEyesRaise = 0.15f;     // the camera height setting: this much of it at the eyes
+		constexpr float    kEyesLower = 0.08f;     // (lower, and gauntlets come closer than 15)
 		constexpr float    kLowestReading = 75.0f;
 		constexpr float    kLowestPocket = 50.0f;
 		constexpr float    kLowestSoft = 1.2f;     // it slows down softly before that
@@ -206,10 +209,8 @@ namespace Reader
 		constexpr float kPaperStrength = 1.0f;       // PaperSheet's: 1 = a sheet that hangs and swings a lot
 		constexpr float kSheetMiddle = 0.1f;         // a letter's middle layer, in front of its model's plane
 
-		constexpr float kEyeAboveHead = 6.0f;
-		constexpr float kEyeForward = 5.0f;
-		constexpr float kEyeHeight = 120.0f;
-		constexpr NiPoint3 kReadingEyes{ 0.0f, 8.0f, 127.0f };   // ... of the body as it reads (standing)
+		constexpr NiPoint3 kStandingEyes{ 0.0f, 3.0f, 125.5f };  // the eyes of a body that stands upright (body frame): the camera's place is from them
+		constexpr NiPoint3 kReadingEyes{ 0.0f, 8.0f, 127.0f };   // ... of the body as it reads
 		constexpr NiPoint3 kHipsStanding{ 0.0f, 0.0f, 68.9f };   // the hips of the reading animations
 		constexpr float    kHipsSitting = 50.0f;                 // lower than this: sitting on the ground
 
@@ -357,7 +358,7 @@ namespace Reader
 			HandedOver handed;
 			bool       lowering{ false };  // the arm comes down with it, about to let it go
 
-			NiPoint3 eyeLocal{ 0.0f, 5.0f, kEyeHeight };  // the eyes in the body frame (measured at the start)
+			NiPoint3 eyeLocal{ kStandingEyes };  // the eyes in the body frame (set at the start)
 			NiPoint3 eyesPosed;  // the eyes of the body as it reads, in its 3D root (smoothed)
 			NiPoint3 eyesSpeed;
 			bool     eyesPosedKnown{ false };
@@ -386,6 +387,8 @@ namespace Reader
 			// the camera's places, how far from the item: over the shoulder, at the eyes (for the field of view)
 			float overDistance{ 0.0f };
 			float eyesDistance{ 0.0f };
+			float cameraLift{ 0.0f };  // the camera height setting, smoothed (units)
+			bool  cameraLiftKnown{ false };
 
 			bool  flipped{ false };  // the letter is turned over (its other side to the reader)
 
@@ -723,10 +726,18 @@ namespace Reader
 		// alone: messages went with it, other mods' too. What opens later is there to be seen.
 		struct OtherUi
 		{
+			struct Faded
+			{
+				RE::GPtr<RE::GFxMovieView> view;
+				double                     whole{ -1.0 };  // its own alpha (UI thread)
+			};
 			bool                                    hidden{ false };
-			std::vector<RE::GPtr<RE::GFxMovieView>> before;  // open since before the reading
-			std::vector<RE::GPtr<RE::GFxMovieView>> gone;
+			float                                   shown{ 1.0f };  // on the way there: 0 to 1
+			std::vector<RE::GPtr<RE::GFxMovieView>> before;         // open since before the reading
+			std::vector<std::shared_ptr<Faded>>     gone;
 		};
+		constexpr float kUiFadeOut = 0.35f;  // seconds
+		constexpr float kUiFadeIn = 0.5f;
 		OtherUi otherUi;
 
 		void RememberWidgets()
@@ -748,9 +759,10 @@ namespace Reader
 					id == RE::LoadingMenu::MENU_NAME || CoveringMenu(name) || Overlays::TellsSomething(id) || TakesKeys(*menu)) {
 					continue;
 				}
+				const bool layer = Overlays::AddLayer(*menu);
 				if (menu->uiMovie) {
 					otherUi.before.push_back(menu->uiMovie);
-				} else if (!Overlays::AddLayer(*menu)) {
+				} else if (!layer) {
 					continue;
 				}
 				names += std::format("{}{}", names.empty() ? "" : ", ", id);
@@ -758,26 +770,73 @@ namespace Reader
 			logs::debug("The HUD shows only its messages while reading; hidden with it: {}", names.empty() ? "nothing" : names);
 		}
 
-		void HideHud(bool a_hide)
+		void ShowWidgets(float a_shown, bool a_again = false)
 		{
-			if (a_hide) {
+			bool news = !a_again;
+			if (a_shown < 1.0f) {
 				for (const auto& view : otherUi.before) {
-					if (view->GetVisible()) {
-						view->SetVisible(false);
-						if (std::ranges::find(otherUi.gone, view) == otherUi.gone.end()) {
-							otherUi.gone.push_back(view);
-						}
+					if (!view->GetVisible()) {
+						continue;
+					}
+					if (std::ranges::none_of(otherUi.gone, [&](const auto& a_gone) { return a_gone->view == view; })) {
+						otherUi.gone.push_back(std::make_shared<OtherUi::Faded>(view));
+						news = true;
+					}
+					if (a_shown <= 0.0f) {
+						view->SetVisible(false);  // (here and now: STB Widgets shows its own again every frame, before this and behind the UI's tasks)
 					}
 				}
-			} else if (otherUi.hidden) {
-				for (const auto& view : otherUi.gone) {
-					view->SetVisible(true);
+			}
+			if (otherUi.gone.empty() || !news) {
+				return;
+			}
+			SKSE::GetTaskInterface()->AddUITask([gone = otherUi.gone, a_shown] {
+				constexpr auto kAlpha = "_root._alpha";
+				for (const auto& widget : gone) {
+					if (widget->whole < 0.0) {
+						RE::GFxValue alpha;
+						widget->whole = widget->view->GetVariable(&alpha, kAlpha) && alpha.IsNumber() ? alpha.GetNumber() : 100.0;
+					}
+					widget->view->SetVariable(kAlpha, widget->whole * static_cast<double>(a_shown), RE::GFxMovie::SetVarType::kNormal);
+					widget->view->SetVisible(a_shown > 0.0f);
 				}
+			});
+			if (a_shown >= 1.0f) {
 				otherUi.gone.clear();
 			}
-			HudMode::Set(a_hide);
-			Overlays::Set(a_hide);
+		}
+
+		void ShowOtherUi()
+		{
+			const float shown = Smooth(otherUi.shown);
+			ShowWidgets(shown);
+			HudMode::Set(otherUi.hidden, shown);
+			Overlays::Set(shown);
+		}
+
+		// It fades (FadeHud); a_now: at once, for a menu that comes up or a game that is loaded.
+		void HideHud(bool a_hide, bool a_now = false)
+		{
+			const float to = a_hide ? 0.0f : 1.0f;
+			const bool  news = otherUi.hidden != a_hide || (a_now && otherUi.shown != to);
 			otherUi.hidden = a_hide;
+			if (a_now) {
+				otherUi.shown = to;
+			}
+			if (news) {
+				ShowOtherUi();
+			}
+		}
+
+		void FadeHud(float a_delta)
+		{
+			const float to = otherUi.hidden ? 0.0f : 1.0f;
+			if (otherUi.shown != to) {
+				otherUi.shown = std::clamp(otherUi.shown + (otherUi.hidden ? -a_delta / kUiFadeOut : a_delta / kUiFadeIn), 0.0f, 1.0f);
+				ShowOtherUi();
+			} else if (otherUi.hidden) {
+				ShowWidgets(0.0f, true);  // (its mod may have shown it again)
+			}
 		}
 
 		// The feet stand still from the moment something is opened until it has left the hands: in the pocket, back where it lay, on
@@ -791,6 +850,12 @@ namespace Reader
 				return true;
 			}
 			return (state.phase <= Phase::kStow || state.phase == Phase::kRelease) && ItemVisible();
+		}
+
+		// the body is in the reading animation, and nothing else has a say in it
+		bool OnlyReading()
+		{
+			return Active() && !state.dropped && state.phase >= Phase::kBring && state.phase < Phase::kRelease;
 		}
 
 		void HoldFeet()
@@ -1473,23 +1538,11 @@ namespace Reader
 			}
 		}
 
-		// the eyes in the body frame, measured from the head bone before anything is posed
-		void MeasureEyes()
+		// The eyes in the body frame. (Not where the head is now: an idle may have it down at the knees, and the camera would stay
+		// that much lower for as long as you read.)
+		void SetEyes()
 		{
-			if (state.seated) {
-				state.eyeLocal = kReadingEyes + state.seatShift;  // (whatever the sitting idle does with the head)
-				return;
-			}
-			const auto root = Root(false);
-			const auto head = root ? Head() : nullptr;
-			const float scale = BodyScale();
-			if (!head || scale <= 0.0f) {
-				state.eyeLocal = { 0.0f, kEyeForward, kEyeHeight };
-				return;
-			}
-			const auto frame = BodyFrame(root->world.translate);
-			const auto offset = head->world.translate - root->world.translate;
-			state.eyeLocal = { offset.Dot(frame.right) / scale, offset.Dot(frame.forward) / scale + kEyeForward, offset.Dot(frame.up) / scale + kEyeAboveHead };
+			state.eyeLocal = state.seated ? kReadingEyes + state.seatShift : kStandingEyes;
 		}
 
 		NiPoint3 EyePoint()
@@ -2596,6 +2649,15 @@ namespace Reader
 			Follow(state.eyeAim, state.eyeAimSpeed, target, 11.0f, a_delta);
 		}
 
+		// The camera height from the settings, for what is in the hands (0: normal)
+		void UpdateCameraLift(float a_delta)
+		{
+			const auto  settings = Settings::Copy();
+			const float set = state.tome.spell ? settings.cameraTomes : state.kind == Kind::kBook ? settings.cameraBooks : settings.cameraNotes;
+			const float want = settings.adjustCamera ? set : 0.0f;
+			state.cameraLift = std::exchange(state.cameraLiftKnown, true) ? std::lerp(want, state.cameraLift, std::exp(-6.0f * a_delta)) : want;
+		}
+
 		// a point in the body frame, in body units
 		NiPoint3 InBody(const NiPoint3& a_point)
 		{
@@ -2643,7 +2705,7 @@ namespace Reader
 			const auto  frame = BodyFrame(EyePoint());
 			const float side = state.shoulder.x;
 			const auto  mirrored = [&](const NiPoint3& a_point) { return NiPoint3{ a_point.x * side, a_point.y, a_point.z }; };
-			const auto  shoulder = frame.ToWorld((mirrored(view.from) + NiPoint3{ 0.0f, 0.0f, kShoulderLift * (1.0f - side * side) }) * scale);
+			auto        shoulder = frame.ToWorld((mirrored(view.from) + NiPoint3{ 0.0f, 0.0f, kShoulderLift * (1.0f - side * side) }) * scale);
 			const auto  tuned = held + frame.right * (view.aimRight * side * scale) + frame.up * (view.aimUp * scale);
 			// (zoomed in: to the item itself, and over it)
 			const auto  item = state.eyeAimKnown ? state.eyeAim : EyeItemPoint();
@@ -2652,12 +2714,15 @@ namespace Reader
 				const auto axes = Camera::LookAxes(a_from, item);
 				return item + Column(axes, 2) * (state.zoom.panXNow * scale) + Column(axes, 1) * (state.zoom.panYNow * scale);
 			};
-			const auto  shoulderLook = Lerp(tuned, over(shoulder), close);
-			const auto  eyes = PosedEyes();
-			// (the item where the hands have it, smoothed: the hands move with the clip)
-			const auto eyesLook = Lerp(item + frame.up * (kEyesAbove * scale), over(eyes), close);
+			auto        eyes = PosedEyes();
+			// (from the normal places: what you read stays as large as it is at whatever height the camera is)
 			state.overDistance = shoulder.GetDistance(held);
 			state.eyesDistance = eyes.GetDistance(held);
+			shoulder += frame.up * (state.cameraLift * scale);
+			eyes += frame.up * (state.cameraLift * (state.cameraLift > 0.0f ? kEyesRaise : kEyesLower) * scale);
+			const auto  shoulderLook = Lerp(tuned, over(shoulder), close);
+			// (the item where the hands have it, smoothed: the hands move with the clip)
+			const auto eyesLook = Lerp(item + frame.up * (kEyesAbove * scale), over(eyes), close);
 			const float s = state.view;
 			const auto  by = [&](const NiPoint3& a_point) { return eyes + (frame.right * a_point.x + frame.forward * a_point.y + frame.up * a_point.z) * scale; };
 			const auto  first = by(mirrored(kRoundFirst));
@@ -3019,7 +3084,7 @@ namespace Reader
 				state.thirdCheck = 0.0f;
 			}
 			state.viewMove.Set(state.view);
-			MeasureEyes();
+			SetEyes();
 
 			// (an activated book starts on another thread: attached in the next player update then)
 			if (GetCurrentThreadId() == mainThread) {
@@ -4586,6 +4651,7 @@ namespace Reader
 			}
 			UpdateViewSwitch(a_delta);
 			UpdateEyeAim(a_delta);
+			UpdateCameraLift(a_delta);
 			UpdateHints(a_delta);
 			if (!skeletonHook) {
 				Pose();
@@ -4838,6 +4904,7 @@ namespace Reader
 				func(a_this, a_delta);
 				mainThread = GetCurrentThreadId();
 				Update(a_delta);
+				Idles::Tick(OnlyReading(), state.legsWeight > 0.5f && !state.seated);
 				UpdateText();
 				if (!Active() && animationsRequested.exchange(false)) {
 					AnimFiles::Load(AnimationFolder());
@@ -4852,6 +4919,7 @@ namespace Reader
 				UpdateHandOver(a_delta);
 				KeepStand((Active() && (!state.dropped || state.handed.on)) || Tome::Busy());
 				Tome::Tick(a_delta, stand.get());
+				FadeHud(a_delta);
 				HudMode::Tick();
 				Overlays::Tick();
 				Camera::Update(a_delta);
@@ -5382,18 +5450,17 @@ namespace Reader
 				if (menu && menu->menuFlags.all(RE::UI_MENU_FLAGS::kPausesGame)) {
 					ImprovedCamera::ShowBody();  // (some menus show the player)
 				}
+				const bool covers = CoveringMenu(a_event->menuName) || a_event->menuName == RE::Console::MENU_NAME || a_event->menuName == RE::LoadingMenu::MENU_NAME ||
+				                    (menu && TakesKeys(*menu));
+				if (covers) {
+					// (the player's update, which looks after it, stands still while a menu pauses the game)
+					HideHud(false, true);
+				}
 				if (!Active()) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
-				if (CoveringMenu(a_event->menuName) || a_event->menuName == RE::Console::MENU_NAME || a_event->menuName == RE::LoadingMenu::MENU_NAME || (menu && TakesKeys(*menu))) {
+				if (covers) {
 					EasyText::Close();
-				}
-				if (otherUi.hidden) {
-					// (the player's update, which looks after it, stands still while a menu pauses the game)
-					if (CoveringMenu(a_event->menuName) || a_event->menuName == RE::Console::MENU_NAME || a_event->menuName == RE::LoadingMenu::MENU_NAME ||
-						(menu && TakesKeys(*menu))) {
-						HideHud(false);
-					}
 				}
 				if (a_event->menuName == RE::LoadingMenu::MENU_NAME) {
 					abortRequested = true;
@@ -5477,6 +5544,7 @@ namespace Reader
 	{
 		InstallLateHooks();
 		InstallFeetHooks();
+		Idles::Install();
 		HudMode::Install();
 		AnimFiles::Load(AnimationFolder());
 		Pages::Install();
@@ -5515,10 +5583,8 @@ namespace Reader
 			Detach(state.takeOut);
 			Detach(state.second);
 			RestoreControls();
-			if (state.hudHidden) {
-				HideHud(false);
-			}
 		}
+		HideHud(false, true);
 		Camera::Reset();
 		state = {};
 		Pages::Close();

@@ -159,6 +159,13 @@ namespace Menu
 			Slider("Look around", s.lookAround, 0.0f, 1.5f, "%.2fx", "How far the camera goes with the mouse or the right stick. 0: it stays where it is.");
 			Checkbox(Id("Camera over the left shoulder").c_str(), &s.leftShoulder);
 			Hint("In 3rd person. The same as the sneak key while you read. It is remembered.");
+			Checkbox(Id("Change the camera height").c_str(), &s.adjustCamera);
+			Hint("If the camera is too high or too low for you. 0 is the normal height. The camera still looks at what you read. In 1st person it moves only a little.");
+			BeginDisabled(!s.adjustCamera);
+			Slider("Camera height: books", s.cameraBooks, -60.0f, 60.0f, "%.0f");
+			Slider("Camera height: notes, letters and maps", s.cameraNotes, -60.0f, 60.0f, "%.0f");
+			Slider("Camera height: spell tomes", s.cameraTomes, -60.0f, 60.0f, "%.0f");
+			EndDisabled();
 			Checkbox(Id("Show the keys on the screen").c_str(), &s.showHints);
 			Hint("With the key icons of the mod ImGui Icons, or of the interface mod that replaces them. Without it: plain keys.");
 			BeginDisabled(!s.showHints);
