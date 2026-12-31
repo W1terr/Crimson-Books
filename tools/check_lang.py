@@ -29,10 +29,11 @@ def code_keys() -> list[str]:
     add(re.findall(rf"kPage = ({LITERAL})", menu))
     add(re.findall(rf"kGlyphHint = ({LITERAL})", menu))
     add(re.findall(rf"\bSlider\({LITERAL}[^;]*?{LITERAL}, ({LITERAL})\);", menu))  # a slider's own hint
-    hints = re.search(r"void UpdateHints\(.*?Hints::Set\(hints\);", (SRC / "Reader.cpp").read_text(encoding="utf-8"), re.S).group(0)
+    hints = re.search(r"void UpdateHints\(.*?Hints::Set\(hints\);.*?Hints::Set\(hints\);", (SRC / "Reader.cpp").read_text(encoding="utf-8"), re.S).group(0)
     for line in hints.splitlines():
         if "add({" in line:
             add(re.findall(LITERAL, line.split("}, ", 1)[1] if "Mouse" not in line else line))
+    add(re.findall(rf"\.more = ({LITERAL})", hints))
     add(['"Mouse"'])
     add(re.findall(rf"shared\.problem = ({LITERAL})", (SRC / "Pages.cpp").read_text(encoding="utf-8")))
     return [key for key in keys if key != "Wheel"]

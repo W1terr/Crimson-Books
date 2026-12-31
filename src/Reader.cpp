@@ -5,21 +5,25 @@
 #include "Arms.h"
 #include "Body.h"
 #include "Camera.h"
+#include "EasyText.h"
 #include "Falling.h"
 #include "FieldOfView.h"
 #include "Fingers.h"
 #include "Hints.h"
 #include "Hook.h"
+#include "HudMode.h"
 #include "ImprovedCamera.h"
 #include "Keys.h"
 #include "MathUtil.h"
 #include "Mesh.h"
 #include "OtherTexts.h"
+#include "Overlays.h"
 #include "Pages.h"
 #include "Paper.h"
 #include "ReadEvent.h"
 #include "Settings.h"
 #include "Tags.h"
+#include "Tome.h"
 
 #include <Windows.h>
 
@@ -48,6 +52,7 @@ namespace Reader
 			kReading,
 			kClose,          // the book closes in the hands
 			kStow,           // the item goes back into the pocket (or back where it lay)
+			kFloat,          // a spell tome: out of the hands, it hangs in the air and falls apart
 			kRelease         // the body goes back into the game's animation, the camera to its place
 		};
 
@@ -95,6 +100,8 @@ namespace Reader
 		};
 		constexpr View  kBookView{ { 90.0f, -50.0f, 95.0f }, 3.0f, 8.0f, 20.0f };
 		constexpr View  kNoteView{ { 114.0f, -91.0f, 110.0f }, -5.0f, 1.0f, 20.0f };
+		constexpr View  kTomeView{ { 110.0f, -14.0f, 52.0f }, -5.0f, 8.0f, 38.0f };  // a spell tome: the reader's face and what rises are in it
+		constexpr float kTomeViewTime = 2.2f;     // seconds
 		constexpr float kCameraTime = 1.3f;       // seconds it takes to come in / go back
 		constexpr float kCameraTimeEyes = 0.75f;   // ... to the eyes, from the game's 1st person
 		constexpr float kShoulderTime = 1.5f;     // from one shoulder to the other, round the back
@@ -155,6 +162,11 @@ namespace Reader
 		constexpr float kLeafTime = 0.93f;           // a page: how long it turns, from the clip's turnAt on
 		constexpr float kPageAgainFrom = 0.3f;       // the next page right after one: the clip starts this long before turnAt
 		constexpr float kPicturesWait = 3.0f;        // the hand waits this long for the next pages to be drawn
+		// a spell tome, open: its light shines so long, then the hands let it go. (Clip times:) it falls apart from here, so long
+		constexpr float kTomeShines = 0.8f;
+		constexpr float kTomeFallsFrom = 1.35f;
+		constexpr float kTomeFalls = 2.0f;
+		constexpr float kTomeBack = 3.9f;            // the camera is yours again, or the inventory opens
 		constexpr float kHurry = 2.2f;               // closed while a page turns: it falls this much faster
 
 		// The camera goes a little with the mouse or the right stick while you read: at the eyes it turns, over the shoulder it
@@ -185,6 +197,9 @@ namespace Reader
 		constexpr float kHitWait = 0.3f;        // a reported hit waits this long for the health to go down (seconds)
 		constexpr float kLookWeight = 0.5f;     // the head turns this much more to the item than the clip has it
 		constexpr int   kEmptySpreads = 8;       // a book without any text: this many blank spreads to turn through
+		constexpr float kForcedWait = 0.25f;      // "always in 1st person" from 3rd person: over the shoulder first, then to the eyes
+		constexpr float kForcedCamera = 1.0f;     // ... the camera comes in
+		constexpr float kForcedView = 1.35f;      // ... and goes on to the eyes: the head is passed at the side
 		constexpr float kThirdWait = 0.6f;        // the game camera asked into 3rd person: how long it may take
 		constexpr float kThirdAgain = 0.15f;      // ... asked again meanwhile
 		const NiPoint3  kPalm{ 0.0f, -1.4f, 4.4f };  // the palm's middle in hand bone space
@@ -225,10 +240,14 @@ namespace Reader
 			const RE::NiMatrix3&, float, bool);
 
 		OpenBook_t*       openBook{ nullptr };
+		using ReadBook_t = bool(RE::TESObjectBOOK*, RE::TESObjectREFR*);
+		ReadBook_t*       readBook{ nullptr };
 		using SpecialIdles_t = void(RE::AIProcess*, RE::Actor*);
 		SpecialIdles_t*   specialIdles{ nullptr };
 		using AddMessage_t = void(RE::UIMessageQueue*, const RE::BSFixedString&, RE::UI_MESSAGE_TYPE, RE::IUIMessageData*);
 		AddMessage_t*     addMessage{ nullptr };
+		std::atomic<bool> bookMenuHidden{ false };  // another mod sent the Book Menu away while something is read
+		thread_local bool ownMessage{ false };
 		thread_local bool holdBookMenu{ false };  // the game's opener runs for us: all it does but opening its menu
 		bool              skeletonHook{ false };  // posed from the player's skeleton update (else from the camera update)
 
@@ -303,6 +322,15 @@ namespace Reader
 			Change change;
 			float  freeHolds{ 0.0f };  // how much the free hand is at the sheets
 			Metrics                                      metrics;
+
+			struct SpellTome
+			{
+				RE::SpellItem* spell{ nullptr };  // (none: it is an ordinary book)
+				bool           learned{ false };  // the book is gone, the spell is there
+				bool           hurry{ false };
+				float          wide{ 0.0f };      // the camera's way to kTomeView
+			};
+			SpellTome tome;
 			bool                                         placed{ false };
 
 			// an item from the world: where it lay; its own model is hidden while it's in the hands
@@ -485,6 +513,7 @@ namespace Reader
 			NiPoint3 eyeAim;  // where the eyes' view looks (the held item, smoothed)
 			NiPoint3 eyeAimSpeed;
 			bool     eyeAimKnown{ false };
+			float    eyesIn{ -1.0f };        // until the camera goes on to the eyes by itself
 			bool     startedFirst{ false };  // the game was in 1st person: it goes back to it afterwards
 			float    thirdCheck{ -1.0f };    // waiting for the game camera to go to 3rd person
 			int      thirdAsked{ 0 };
@@ -499,6 +528,7 @@ namespace Reader
 
 			int  textLetters{ -1 };
 			bool                 readTold{ false };  // the game's scripts heard that it is read
+			bool                 scripted{ false };  // lying in the world: a quest or a script may take it while it is read
 			std::uint64_t        readFrom{ 0 };
 			ReadEvent::Listeners listeners;
 			std::optional<Pages::Book> toSet;  // its text, for the page setter
@@ -511,7 +541,7 @@ namespace Reader
 			float             cameraWait{ 0.0f };   // since the menus closed (see PassingCamera)
 			std::vector<const RE::IMenu*> menusBefore;  // open since before the reading, and it didn't matter: another mod's own display
 			bool              menuOver{ false };    // a menu that needs the keys is open over the reading: they are its
-			bool              announcing{ false };  // ... but it is shown for now, see Announcing
+			float             feetWatch{ 0.0f };    // seconds they have been walking though they are held; below 0: seen to
 			bool              posed{ false };
 			float             hintsIn{ 0.0f };  // seconds until the key hints are looked at again
 
@@ -547,11 +577,19 @@ namespace Reader
 		std::atomic<float> stickX{ 0.0f };  // the right stick as it is
 		std::atomic<float> stickY{ 0.0f };
 
+		std::atomic<std::uint64_t> moveWish{ 0 };  // when a movement key or the left stick was last seen down
+		constexpr std::size_t      kModifyMovementData = 0x11A;  // (its place in PlayerCharacter's table; VR isn't supported)
+
 		std::atomic<bool>  closeRequested{ false };
 		std::atomic<bool>  takeRequested{ false };
+		constexpr int      kCloseText = 1000;
+		std::atomic<int>   textRequested{ -1 };  // Easy2Read's text: the device its key was pressed on
+		bool               textPressed{ false };  // its key is down (input events only)
 		std::atomic<int>   wheel{ 0 };            // notches turned (up: closer)
 		std::array<std::atomic<float>, 2> triggers{};  // LT, RT
 		std::atomic<bool>  gamepad{ false };      // the last key came from there
+		bool               stickLetGo{ false };   // the left stick (input events only)
+		std::uint64_t      stickSeen{ 0 };
 		std::atomic<std::uint64_t> readHeard{ 0 };  // when the game last told its scripts that something is read, and what
 		std::atomic<RE::FormID>    readHeardOf{ 0 };
 
@@ -565,6 +603,12 @@ namespace Reader
 
 		// in the hands and held still: to be read or opened
 		bool Held() { return state.phase == Phase::kReading || state.phase == Phase::kClosed; }
+
+		// a spell tome in the air, before it is all gone
+		bool Floating() { return state.phase == Phase::kFloat && !state.tome.learned; }
+
+		// open before the reader
+		bool Up() { return state.phase == Phase::kOpen || Held() || Floating(); }
 
 		// taken out and not on its way back yet
 		bool Out() { return state.phase == Phase::kBring || state.phase == Phase::kOpen || Held(); }
@@ -670,120 +714,83 @@ namespace Reader
 		bool CoveringMenuOpen();
 		bool InputMenuOpen();
 		void RememberMenus();
+		bool CoveringMenu(const RE::BSFixedString& a_name);
+		bool TakesKeys(const RE::IMenu& a_menu);
+		bool ItemVisible();
 
-		// A quest that starts (or moves on) because of what is read, a skill that goes up: the HUD tells it, so it is back until
-		// that is over. The messages are heard on their way to the HUD (any thread), those still waiting there are looked up.
-		constexpr std::uint64_t    kAnnounceTime = 10000;  // milliseconds: title and objectives come one after the other
-		std::atomic<std::uint64_t> announced{ 0 };
-
-		bool IsAnnouncement(RE::HUD_MESSAGE_TYPE a_type)
-		{
-			using T = RE::HUD_MESSAGE_TYPE;
-			switch (a_type) {
-			case T::kQuestStarted:
-			case T::kQuestComplete:
-			case T::kQuestFailed:
-			case T::kObjectiveStarted:
-			case T::kObjectiveComplete:
-			case T::kObjectiveFailed:
-			case T::kSkillIncrease:
-				return true;
-			default:
-				return false;
-			}
-		}
-
-		void HearHudMessage(const RE::BSFixedString& a_menu, RE::UI_MESSAGE_TYPE a_type, const RE::IUIMessageData* a_data)
-		{
-			static const REL::Relocation<std::uintptr_t> table{ RE::VTABLE_HUDData[0] };
-			if (!a_data || a_type != RE::UI_MESSAGE_TYPE::kUpdate || a_menu != RE::HUDMenu::MENU_NAME ||
-				*reinterpret_cast<const std::uintptr_t*>(a_data) != table.address()) {
-				return;
-			}
-			if (IsAnnouncement(static_cast<const RE::HUDData*>(a_data)->type.get())) {
-				announced = GetTickCount64();
-			}
-		}
-
-		// main thread
-		bool Announcing()
-		{
-			static const REL::Relocation<std::uintptr_t> table{ RE::VTABLE_HUDNotifications[0] };
-			const auto ui = RE::UI::GetSingleton();
-			const auto hud = ui ? ui->GetMenu<RE::HUDMenu>() : nullptr;
-			if (hud) {
-				for (const auto* object : hud->GetRuntimeData().objects) {
-					if (object && *reinterpret_cast<const std::uintptr_t*>(object) == table.address() &&
-						std::ranges::any_of(static_cast<const RE::HUDNotifications*>(object)->queue, [](const auto& a_next) { return IsAnnouncement(a_next.type.get()); })) {
-						announced = GetTickCount64();
-					}
-				}
-			}
-			const auto last = announced.load();
-			return last != 0 && GetTickCount64() < last + kAnnounceTime;
-		}
-
-		// Everything else on the screen goes while something is read, as with the console's "tm": the HUD, other mods' widgets
-		// (those they draw themselves look at the same switch). A menu that opens over the reading must be seen.
+		// What is always on the screen goes while something is read: the HUD but for what it has to tell (HudMode), other mods' own
+		// displays that were there before, menus or not (Overlays). The switch for all menus at once (the console's "tm") is left
+		// alone: messages went with it, other mods' too. What opens later is there to be seen.
 		struct OtherUi
 		{
 			bool                                    hidden{ false };
-			bool                                    wasShown{ true };    // (the player may have hidden it all already)
-			bool                                    oneByOne{ false };   // our hints weren't drawn without the menus: each is hidden by itself
-			std::vector<RE::GPtr<RE::GFxMovieView>> views;
+			std::vector<RE::GPtr<RE::GFxMovieView>> before;  // open since before the reading
+			std::vector<RE::GPtr<RE::GFxMovieView>> gone;
 		};
 		OtherUi otherUi;
 
-		void HideHud(bool a_hide)
+		void RememberWidgets()
 		{
+			otherUi.before.clear();
+			Overlays::ForgetLayers();
 			const auto ui = RE::UI::GetSingleton();
 			if (!ui) {
 				return;
 			}
-			if (a_hide && !otherUi.hidden) {
-				otherUi.wasShown = ui->IsShowingMenus();
-				Hints::Watch();
+			std::string names;
+			for (const auto& [name, entry] : ui->menuMap) {
+				const auto menu = entry.menu.get();
+				if (!menu || std::ranges::none_of(ui->menuStack, [&](const auto& a_open) { return a_open.get() == menu; })) {
+					continue;
+				}
+				const std::string_view id{ name.c_str() };
+				if (id == RE::HUDMenu::MENU_NAME || id == RE::FaderMenu::MENU_NAME || id == RE::CursorMenu::MENU_NAME || id == RE::Console::MENU_NAME ||
+					id == RE::LoadingMenu::MENU_NAME || CoveringMenu(name) || Overlays::TellsSomething(id) || TakesKeys(*menu)) {
+					continue;
+				}
+				if (menu->uiMovie) {
+					otherUi.before.push_back(menu->uiMovie);
+				} else if (!Overlays::AddLayer(*menu)) {
+					continue;
+				}
+				names += std::format("{}{}", names.empty() ? "" : ", ", id);
 			}
-			if (a_hide && !otherUi.oneByOne && Hints::Lost()) {
-				logs::warn("The key hints aren't drawn while the menus are hidden: the menus are hidden one by one instead");
-				otherUi.oneByOne = true;
-				ui->ShowMenus(otherUi.wasShown);
-			}
+			logs::debug("The HUD shows only its messages while reading; hidden with it: {}", names.empty() ? "nothing" : names);
+		}
+
+		void HideHud(bool a_hide)
+		{
 			if (a_hide) {
-				for (const auto& menu : ui->menuStack) {
-					if (menu && menu->uiMovie && menu->uiMovie->GetVisible() && (otherUi.oneByOne || menu.get() == ui->GetMenu(RE::HUDMenu::MENU_NAME).get())) {
-						menu->uiMovie->SetVisible(false);
-						if (std::ranges::find(otherUi.views, menu->uiMovie) == otherUi.views.end()) {
-							otherUi.views.push_back(menu->uiMovie);
+				for (const auto& view : otherUi.before) {
+					if (view->GetVisible()) {
+						view->SetVisible(false);
+						if (std::ranges::find(otherUi.gone, view) == otherUi.gone.end()) {
+							otherUi.gone.push_back(view);
 						}
 					}
 				}
-				if (!otherUi.oneByOne) {
-					ui->ShowMenus(false);
-				}
 			} else if (otherUi.hidden) {
-				for (const auto& view : otherUi.views) {
+				for (const auto& view : otherUi.gone) {
 					view->SetVisible(true);
 				}
-				otherUi.views.clear();
-				if (!otherUi.oneByOne) {
-					ui->ShowMenus(otherUi.wasShown);
-				}
+				otherUi.gone.clear();
 			}
+			HudMode::Set(a_hide);
+			Overlays::Set(a_hide);
 			otherUi.hidden = a_hide;
 		}
 
-		// The feet stand still from the moment something is opened until it is put away, and until it is back where it lay. Not by
-		// the movement controls: with those off the game keeps everybody from attacking the player.
+		// The feet stand still from the moment something is opened until it has left the hands: in the pocket, back where it lay, on
+		// the ground or gone. Not by the movement controls: with those off the game keeps everybody from attacking the player.
 		bool FeetStill()
 		{
 			if (!Active() || state.dropped) {
 				return false;
 			}
-			if (state.phase <= Phase::kReading) {
-				return !state.leaving;
+			if (state.phase <= Phase::kReading || Floating()) {
+				return true;
 			}
-			return state.phase <= Phase::kStow && state.fromWorld && !FallsWhenDone();
+			return (state.phase <= Phase::kStow || state.phase == Phase::kRelease) && ItemVisible();
 		}
 
 		void HoldFeet()
@@ -830,24 +837,63 @@ namespace Reader
 			}
 		}
 
-		void RestoreControls()
+		// (the feet are held longer than the rest, see FeetStill)
+		void RestoreControls(bool a_feet = true)
 		{
 			if (std::exchange(state.vanityOff, false)) {
 				if (const auto camera = RE::PlayerCamera::GetSingleton()) {
 					camera->GetRuntimeData2().allowAutoVanityMode = true;
 				}
 			}
-			for (const auto handler : state.heldHandlers) {
-				handler->SetInputEventHandlingEnabled(true);
-			}
-			state.heldHandlers.clear();
-			state.feetHeld = false;
-			if (const auto controls = RE::ControlMap::GetSingleton()) {
-				for (const auto flag : state.disabledControls) {
-					controls->ToggleControls(flag, true, false);
+			if (a_feet) {
+				for (const auto handler : state.heldHandlers) {
+					handler->SetInputEventHandlingEnabled(true);
 				}
+				state.heldHandlers.clear();
+				state.feetHeld = false;
 			}
-			state.disabledControls.clear();
+			if (const auto controls = RE::ControlMap::GetSingleton()) {
+				std::erase_if(state.disabledControls, [&](Flag a_flag) {
+					if (!a_feet && (a_flag == Flag::kJumping || a_flag == Flag::kMovement)) {
+						return false;
+					}
+					controls->ToggleControls(a_flag, true, false);
+					return true;
+				});
+			}
+		}
+
+		// Whose function a hooked place leads to now: another mod may have put itself there after us.
+		std::string OwnerOf(std::uintptr_t a_table, std::size_t a_index)
+		{
+			return Hook::NameOf(Hook::ModuleOf(reinterpret_cast<void* const*>(a_table)[a_index]));
+		}
+
+		// Should they walk all the same (a mod with a way of its own to move the player), the game's own switch for it is used as
+		// well, and the log says who is in the way. Only when a movement key is down: ships and pushes move the player too.
+		void WatchFeet(float a_delta)
+		{
+			constexpr float kWalks = 30.0f;  // units a second
+			if (state.feetWatch < 0.0f || !FeetStill() || state.seated) {
+				return;
+			}
+			const float speed = std::hypot(state.feetSpeed.x, state.feetSpeed.y);
+			state.feetWatch = speed > kWalks && GetTickCount64() < moveWish.load() + 150 ? state.feetWatch + a_delta : 0.0f;
+			if (state.feetWatch < 0.25f) {
+				return;
+			}
+			state.feetWatch = -1.0f;
+			const auto playerControls = RE::PlayerControls::GetSingleton();
+			const auto input = playerControls ? playerControls->data.moveInputVec : RE::NiPoint2{};
+			const bool handled = playerControls && playerControls->movementHandler && playerControls->movementHandler->IsInputEventHandlingEnabled();
+			logs::warn("The player walks at {:.0f} units a second though the feet are held: input {:.2f} {:.2f}, movement keys {}, ModifyMovementData is {}'s, MovementHandler::CanProcess {}'s, "
+					   "phase {}. The movement controls are switched off too",
+				speed, input.x, input.y, handled ? "on" : "off", OwnerOf(RE::VTABLE_PlayerCharacter[0].address(), kModifyMovementData),
+				OwnerOf(RE::VTABLE_MovementHandler[0].address(), 0x01), static_cast<int>(state.phase));
+			if (const auto controls = RE::ControlMap::GetSingleton(); controls && controls->AreControlsEnabled(Flag::kMovement)) {
+				controls->ToggleControls(Flag::kMovement, false, false);
+				state.disabledControls.push_back(Flag::kMovement);
+			}
 		}
 
 		// A menu opened while something is read (a question a mod asks about the book): nothing of it could be chosen, the keys were
@@ -872,7 +918,7 @@ namespace Reader
 			state.menuOver = false;
 			mouseX = 0;
 			mouseY = 0;
-			if (Out() && !state.leaving && !state.closeAsked && !closeRequested) {
+			if ((Out() || Floating()) && !state.leaving && !state.closeAsked && !closeRequested) {
 				logs::debug("The menu over the reading is closed: reading on");
 				DisableControls();
 			}
@@ -1605,6 +1651,12 @@ namespace Reader
 					target = 0.0f;
 				}
 				break;
+			case Phase::kFloat:
+				if (state.clipNow.clip && state.clipNow.time >= state.clipNow.clip->duration - kBodyOut * ClipRate(state.clipNow)) {
+					time = kBodyOut;
+					target = 0.0f;
+				}
+				break;
 			case Phase::kRelease:
 				time = kBodyOut;
 				target = 0.0f;
@@ -1626,10 +1678,10 @@ namespace Reader
 			// (the eyes go down to the item just before it is there; one from the world they have from the start)
 			const bool coming = state.phase == Phase::kBring && !state.fromWorld && state.clipNow.clip &&
 			                    state.clipNow.clip->duration - state.clipNow.time > kLookDownTime * ClipRate(state.clipNow);
-			const bool going = state.phase == Phase::kStow || (state.phase == Phase::kClose && state.leaving && !state.fromWorld);
+			const bool going = state.phase == Phase::kStow || (state.phase == Phase::kFloat && state.tome.learned) || (state.phase == Phase::kClose && state.leaving && !state.fromWorld);
 			state.lookDown = Toward(state.lookDown, coming || going ? 0.0f : 1.0f, a_delta / kLookDownTime);
 
-			const bool up = state.phase == Phase::kOpen || Held();
+			const bool up = Up();
 			state.openWeight = Toward(state.openWeight, up ? 1.0f : 0.0f, a_delta * speed / 0.5f);
 		}
 
@@ -1744,7 +1796,7 @@ namespace Reader
 
 		bool ItemVisible()
 		{
-			if (state.phase == Phase::kNone || (state.phase == Phase::kRelease && !state.lowering)) {
+			if (state.phase == Phase::kNone || (state.phase == Phase::kRelease && !state.lowering) || state.tome.learned) {
 				return false;
 			}
 			return state.fromWorld || state.now.item.shown > 0.5f;
@@ -2045,6 +2097,7 @@ namespace Reader
 			switch (state.phase) {
 			case Phase::kOpen:
 			case Phase::kReading:
+			case Phase::kFloat:  // (it stays open till nothing is left of it)
 				ApplyTrack(a_model, Clips::bookOpens, state.openTime);
 				break;
 			case Phase::kClose:
@@ -2105,7 +2158,7 @@ namespace Reader
 		// ... and the camera goes with it; that stays where the mouse left it. (Zoomed in the mouse moves the view over the page.)
 		void UpdateLook(float a_delta, int x, int y)
 		{
-			const bool  on = (Held() || state.phase == Phase::kOpen) && !state.leaving && state.zoom.want < kZoomedIn;
+			const bool  on = Up() && !state.leaving && state.zoom.want < kZoomedIn;
 			const float step = std::min(a_delta, 0.05f);
 			state.lookWeight = std::clamp(state.lookWeight + (on ? 2.5f : -3.0f) * step, 0.0f, 1.0f);
 			const bool turning = state.kind == Kind::kNote && (state.over.dir != 0 || state.change.dir != 0);
@@ -2514,12 +2567,20 @@ namespace Reader
 		}
 
 		// the camera for what is in the hands
-		const View& ViewOf() { return state.kind == Kind::kBook ? kBookView : kNoteView; }
+		View ViewOf()
+		{
+			if (state.tome.wide > 0.0f) {
+				const float t = Smoother(state.tome.wide);
+				return { Lerp(kBookView.from, kTomeView.from, t), std::lerp(kBookView.aimRight, kTomeView.aimRight, t), std::lerp(kBookView.aimUp, kTomeView.aimUp, t),
+					std::lerp(kBookView.fov, kTomeView.fov, t) };
+			}
+			return state.kind == Kind::kBook ? kBookView : kNoteView;
+		}
 
 		// (not at the hip while it comes out of the pocket or goes back; nor where it falls)
 		NiPoint3 EyeItemPoint()
 		{
-			const bool up = !state.leaving && (state.phase == Phase::kOpen || Held() || state.phase == Phase::kClose);
+			const bool up = !state.leaving && (Up() || state.phase == Phase::kClose);
 			return state.placed && up ? state.itemPoint : HeldPoint();
 		}
 
@@ -2577,7 +2638,7 @@ namespace Reader
 				return std::nullopt;
 			}
 			const float scale = BodyScale();
-			const auto& view = ViewOf();
+			const auto  view = ViewOf();
 			const auto  held = HeldPoint();
 			const auto  frame = BodyFrame(EyePoint());
 			const float side = state.shoulder.x;
@@ -2982,7 +3043,8 @@ namespace Reader
 			RememberMenus();
 			DisableControls();
 			if (settings.hideHud) {
-				HideHud(!Announcing());
+				RememberWidgets();
+				HideHud(true);
 				state.hudHidden = true;
 			}
 			// (an item from the world is held right away, it comes up into the hands)
@@ -2994,11 +3056,18 @@ namespace Reader
 			} else {
 				PlayClip(state.fromWorld ? NoteReadClip() : NoteOutClip(), 1.0f);
 			}
-			Camera::Begin(CameraTarget, state.startedFirst ? kCameraTimeEyes : kCameraTime, state.startedFirst);
+			const bool toEyes = !state.startedFirst && settings.firstPerson;
+			state.eyesIn = toEyes ? kForcedWait : -1.0f;
+			EasyText::Ready();
+			Camera::Begin(CameraTarget, state.startedFirst ? kCameraTimeEyes : toEyes ? kForcedCamera : kCameraTime, state.startedFirst);
 			SetPhase(Phase::kBring);
 			logs::info("Taking out the {} {} ({}{})", KindName(state.kind), BookName(state.pending.book),
-				state.startedFirst ? "through the eyes" : "over the shoulder",
+				state.startedFirst ? "through the eyes" : toEyes ? "from 3rd person to the eyes" : "over the shoulder",
 				state.fromInventory ? ", from the inventory" : state.fromWorld ? ", from the world" : "");
+			if (static std::string told; gamepad && told != Keys::PadText()) {
+				told = Keys::PadText();
+				logs::info("Read with a gamepad, to the game {}", told);
+			}
 		}
 
 		// ready to start: weapons out are put away first
@@ -3034,8 +3103,15 @@ namespace Reader
 			}
 		}
 
+		// (a learned tome has a setting of its own; one put away unused goes back like any book)
+		bool BackWanted()
+		{
+			const auto settings = Settings::Copy();
+			return state.fromInventory && !state.dropped && (state.tome.learned ? settings.tomeToInventory : settings.backToInventory) && OnlyGameMenus(false);
+		}
+
 		// the inventory opens again as soon as the item is in the pocket
-		bool ToInventory() { return state.fromInventory && !state.fromWorld && !state.dropped && Settings::Copy().backToInventory && OnlyGameMenus(false); }
+		bool ToInventory() { return !state.fromWorld && BackWanted(); }
 
 		// the game's own 1st person camera again, looking where you look
 		void GoFirst(float a_time)
@@ -3058,7 +3134,6 @@ namespace Reader
 
 		void Finish()
 		{
-			const auto settings = Settings::Copy();
 			TellScripts(true);
 			EndHandOver();
 			WholeBody();
@@ -3070,7 +3145,11 @@ namespace Reader
 			ReleaseBody();
 			EndGameFirst();
 			Paper::Drop();
-			Detach(state.takeOut);
+			const bool falling = Tome::Falling();  // (it goes on by itself)
+			if (!falling) {
+				Detach(state.takeOut);
+			}
+			Tome::Let();
 			Detach(state.second);
 			// the world reference is back in its place (unless it was picked up)
 			if (state.worldModel) {
@@ -3083,10 +3162,12 @@ namespace Reader
 			if (state.hudHidden) {
 				HideHud(false);
 			}
-			const bool reopen = state.fromInventory && settings.backToInventory && !state.dropped && OnlyGameMenus(false);
-			logs::info("The {} is put away", KindName(state.kind));
+			const bool reopen = BackWanted();
+			logs::info("The {} is {}", KindName(state.kind), state.tome.learned ? "gone" : "put away");
 			state = {};
-			Pages::Close();
+			if (!falling) {
+				Pages::Close();
+			}
 			Hints::Hide();
 			if (reopen) {
 				QueueMenu(RE::InventoryMenu::MENU_NAME, RE::UI_MESSAGE_TYPE::kShow);
@@ -3124,7 +3205,7 @@ namespace Reader
 				return;
 			}
 			logs::debug("The camera lets go of the {}", KindName(state.kind));
-			RestoreControls();
+			RestoreControls(!FeetStill());
 			LeaveEyes();
 			mouseX = 0;
 			mouseY = 0;
@@ -3385,7 +3466,7 @@ namespace Reader
 
 		void BeginClose()
 		{
-			RestoreControls();  // the player may walk off while the hands put it away
+			RestoreControls(false);  // (you may look round already)
 			flipRequested = 0;
 			pageRequested = 0;
 			state.closeAsked = false;
@@ -3477,13 +3558,66 @@ namespace Reader
 			return player && (player->IsDead() || player->IsInRagdollState() || player->IsInKillMove());
 		}
 
+		// The spell is learned the way the game does it: its own function teaches it, and says if the tome is used up. Who takes
+		// it from the inventory then, that function or the menu that asked it, is seen by what is left. (Mods that keep the tomes
+		// say it isn't used up.)
+		void Learn(RE::TESObjectBOOK* a_book, RE::SpellItem* a_spell)
+		{
+			const auto player = Player();
+			const int  before = player && a_book ? player->GetItemCount(a_book) : 0;
+			if (before <= 0) {
+				logs::warn("The tome isn't carried any more: nothing is learned from it");
+				return;
+			}
+			const bool used = readBook(a_book, player);
+			const bool knows = player->HasSpell(a_spell);
+			int        left = player->GetItemCount(a_book);
+			if (used && knows && left >= before) {
+				player->RemoveItem(a_book, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+				left = player->GetItemCount(a_book);
+			}
+			logs::info("{}: {} {}; the tome is {} ({} left)", BookName(a_book), a_spell->GetName(), knows ? "learned" : "not learned (another mod?)", used ? "used up" : "kept", left);
+		}
+
+		void LearnTome()
+		{
+			if (!state.tome.spell || std::exchange(state.tome.learned, true)) {
+				return;
+			}
+			if (std::exchange(state.hudHidden, false)) {
+				HideHud(false);  // (it says what was learned)
+			}
+			Learn(state.pending.book, state.tome.spell);
+		}
+
+		// the light and how much of the book is gone
+		void UpdateTome(float a_delta)
+		{
+			auto& tome = state.tome;
+			if (!tome.spell) {
+				return;
+			}
+			const bool  out = state.phase >= Phase::kBring && state.phase != Phase::kRelease && !state.dropped;
+			const float open = out && state.placed ? Smooth((state.now.item.cover - 0.08f) / 0.75f) : 0.0f;
+			const float gone = tome.learned ? 1.0f : state.phase == Phase::kFloat ? Clamp01((state.clipNow.time - kTomeFallsFrom) / kTomeFalls) : 0.0f;
+			Tome::Set(gone >= 0.95f ? 0.0f : open, gone);
+			if (!state.leaving && Up() && state.now.item.cover > 0.3f) {
+				tome.wide = std::min(tome.wide + a_delta / kTomeViewTime, 1.0f);
+			}
+		}
+
 		// hit while reading: the item falls from the hands, the fists (or weapons) come up
 		void Drop()
 		{
 			const auto settings = Settings::Copy();
 			const auto player = Player();
 			TellScripts(true);
-			logs::info("The {} falls from the hands", KindName(state.kind));
+			const bool floats = state.phase == Phase::kFloat;
+			logs::info("{}", floats ? std::string("The tome falls apart at once") : std::format("The {} falls from the hands", KindName(state.kind)));
+			if (floats) {
+				Tome::Set(1.0f, 0.01f);
+			}
+			Tome::Let();
 			Hints::Hide();
 			WholeBody();
 			HideBody(false);
@@ -3492,7 +3626,7 @@ namespace Reader
 			CheckTaken();
 			if (state.fromWorld) {
 				ItemFalls(kKnockedSpeed);
-			} else if (state.pending.book && player && Carried(state.pending.book)) {
+			} else if (state.pending.book && player && !floats && Carried(state.pending.book)) {
 				RE::ExtraDataList* extra = state.fromInventory || state.carried ? state.pending.extra : nullptr;
 				if (extra && extra->HasQuestObjectAlias()) {
 					logs::info("A quest item: it stays in the inventory");
@@ -3506,7 +3640,9 @@ namespace Reader
 			EndGameFirst();
 			if (!state.handed.on) {
 				Paper::Drop();
-				Detach(state.takeOut);
+				if (!floats) {
+					Detach(state.takeOut);
+				}
 				Detach(state.second);
 				state.takeOut.reset();
 				state.second.reset();
@@ -3833,7 +3969,7 @@ namespace Reader
 				EndGameFirst();  // (it went to 3rd person after all)
 			}
 			// the game went to its 1st person camera anyway (another mod's key?): back to 3rd person, the eyes' view
-			if (camera && !state.gameFirst && !state.leaving && state.thirdCheck < 0.0f && (state.phase == Phase::kOpen || Held()) &&
+			if (camera && !state.gameFirst && !state.leaving && state.thirdCheck < 0.0f && Up() &&
 				camera->IsInFirstPerson()) {
 				camera->ForceThirdPerson();
 				state.thirdCheck = 0.0f;
@@ -3845,6 +3981,13 @@ namespace Reader
 					}
 				}
 				logs::info("The game went to 1st person while reading: back to 3rd person, reading on through the eyes");
+			}
+			// (always in 1st person: from over the shoulder on to the eyes)
+			if (state.leaving || state.dropped || state.eyeWanted) {
+				state.eyesIn = -1.0f;
+			} else if (state.eyesIn >= 0.0f && (state.eyesIn -= a_delta) < 0.0f) {
+				state.eyeWanted = true;
+				state.viewMove.Go(1.0f, kForcedView);
 			}
 			// (a press while the item comes out waits for the reading)
 			if (state.thirdCheck < 0.0f && Held() && !state.leaving && switchRequested.exchange(false)) {
@@ -3942,7 +4085,7 @@ namespace Reader
 				}
 				break;
 			case Phase::kClosed:
-				if (openRequested.exchange(false)) {
+				if (openRequested.exchange(false) || state.tome.spell) {
 					PlayClip(Clips::bookOpen, 1.0f);
 					SetPhase(Phase::kOpen);
 				}
@@ -3958,7 +4101,13 @@ namespace Reader
 				}
 				break;
 			case Phase::kReading:
-				if (state.kind == Kind::kNote) {
+				if (state.tome.spell) {
+					state.openTime = std::min(state.openTime + a_delta * speed, 1.0f);
+					if (state.clock * speed >= kTomeShines) {
+						PlayClip(Clips::tomeFloat, 1.0f);
+						SetPhase(Phase::kFloat);
+					}
+				} else if (state.kind == Kind::kNote) {
 					// (one thing at a time: the hands turn it over or change)
 					if (state.gripTime >= 1.0f) {
 						if (state.over.dir == 0 && state.change.dir == 0) {
@@ -4011,6 +4160,32 @@ namespace Reader
 					SetPhase(Phase::kRelease);
 				}
 				break;
+			case Phase::kFloat:
+				if (closeRequested.exchange(false)) {
+					state.tome.hurry = true;
+				}
+				state.openTime = std::min(state.openTime + a_delta * speed, 1.0f);
+				if (state.tome.hurry) {
+					state.clipNow.rate = kHurry;
+				}
+				if (state.clipNow.time >= kTomeFallsFrom + kTomeFalls) {
+					LearnTome();
+				}
+				if (state.tome.learned && state.clipNow.time >= kTomeBack) {
+					if (!ToInventory()) {
+						Leave();
+					} else {
+						logs::debug("Learned: straight back to the inventory");
+						UpdateTome(a_delta);
+						Camera::Stop();
+						Finish();
+						return;
+					}
+				}
+				if (ClipOver()) {
+					SetPhase(Phase::kRelease);
+				}
+				break;
 			case Phase::kRelease:
 				if (state.lowering && state.bodyWeight <= kLetGoAt) {
 					ItemFallsFromHand();
@@ -4024,6 +4199,7 @@ namespace Reader
 				break;
 			}
 			state.gripTime = std::min(state.gripTime + a_delta * speed / kGripTime, 1.0f);
+			UpdateTome(a_delta);
 			UpdateGoingBack(a_delta);
 			AdvanceClips(a_delta);
 			UpdateWeights(a_delta);
@@ -4055,6 +4231,12 @@ namespace Reader
 			if (!book) {
 				return;
 			}
+			// The mark "has been read" (it is in the item's description, and mods that take read books and open the others go by it) and a
+			// skill book's lesson: the game's own way, should its opener have left that to the menu.
+			if (!book->IsRead() && !book->TeachesSpell() && readBook) {
+				readBook(book, Player());
+				logs::info("Read: {:08X} is marked as read{}", book->GetFormID(), book->IsRead() ? "" : ": no, the game doesn't");
+			}
 			if (readHeard >= state.readFrom && readHeardOf == book->GetFormID()) {
 				logs::info("Read: {:08X}, the game told its scripts itself", book->GetFormID());
 				return;
@@ -4078,10 +4260,32 @@ namespace Reader
 			return keys;
 		}
 
+		bool PlayStationButtons() { return Keys::PlayStation(static_cast<Keys::Pad>(Settings::Copy().padButtons)); }
+
 		Pages::Key HintKey(int a_code)
 		{
-			const auto controls = RE::ControlMap::GetSingleton();
-			return { Keys::Name(a_code), Keys::Icon(a_code, controls && controls->GetGamePadType() == RE::PC_GAMEPAD_TYPE::kOrbis) };
+			if (a_code == Keys::kNone) {
+				return {};
+			}
+			const bool playStation = PlayStationButtons();
+			return { Keys::Name(a_code, playStation), Keys::Icon(a_code, playStation) };
+		}
+
+		// is one of these the gamepad button with this code?
+		bool OnPad(const RE::BSFixedString& a_event, RE::ControlMap::InputContextID a_context, int a_code)
+		{
+			return std::ranges::any_of(MappedKeys(a_event, RE::INPUT_DEVICE::kGamepad, a_context), [&](std::uint32_t a_key) {
+				return Keys::MappedCode(RE::INPUT_DEVICE::kGamepad, a_key) == a_code;
+			});
+		}
+
+		// a control map of your own can have the pages on the triggers: they don't zoom then
+		bool PagesOnTriggers(const RE::UserEvents& a_events)
+		{
+			using Context = RE::ControlMap::InputContextID;
+			return std::ranges::any_of(std::array{ Keys::kPadLT, Keys::kPadRT }, [&](int a_code) {
+				return OnPad(a_events.nextPage, Context::kBook, a_code) || OnPad(a_events.prevPage, Context::kBook, a_code);
+			});
 		}
 
 		// a letter rather than an arrow, where there are both
@@ -4089,12 +4293,48 @@ namespace Reader
 		{
 			Pages::Key best;
 			for (const auto key : MappedKeys(a_event, a_device, a_context)) {
-				const auto next = HintKey(Keys::Code(a_device, key));
+				const auto next = HintKey(Keys::MappedCode(a_device, key));
+				if (next.name.empty()) {
+					continue;  // (a stick, or nothing we know)
+				}
 				if (best.name.empty() || (next.name.size() == 1 && best.name.size() > 1)) {
 					best = next;
 				}
 			}
 			return best;
+		}
+
+		// Easy2Read's key is the game's own for something else (F: the view, as it comes)
+		bool IsTextKey(RE::INPUT_DEVICE a_device, const RE::BSFixedString& a_event)
+		{
+			const auto key = EasyText::Key(a_device);
+			const int  code = key ? Keys::Code(a_device, key) : Keys::kNone;
+			return code != Keys::kNone && std::ranges::any_of(MappedKeys(a_event, a_device, RE::ControlMap::InputContextID::kGameplay),
+											   [&](std::uint32_t a_key) { return Keys::MappedCode(a_device, a_key) == code; });
+		}
+
+		// Easy2Read's window over the book in the hands. It goes with the reading, and when another menu has the keys.
+		void UpdateText()
+		{
+			const bool may = Active() && Held() && !state.leaving && !state.dropped && !state.closeAsked && !state.tome.spell && !TypingElsewhere();
+			if (EasyText::IsOpen() && !may) {
+				EasyText::Close();
+			}
+			if (!Active() || state.leaving || state.dropped) {
+				textRequested = -1;
+			}
+			if (EasyText::IsOpen()) {
+				if (textRequested.exchange(-1) == kCloseText) {
+					EasyText::Close();
+				}
+				return;
+			}
+			if (!may) {
+				return;
+			}
+			if (const int device = textRequested.exchange(-1); device >= 0 && device != kCloseText) {
+				EasyText::Open(state.pending.book, state.pending.Text(), static_cast<RE::INPUT_DEVICE>(device));
+			}
 		}
 
 		constexpr float kHintsEvery = 0.1f;
@@ -4104,7 +4344,7 @@ namespace Reader
 			using Context = RE::ControlMap::InputContextID;
 			const auto settings = Settings::Copy();
 			const auto events = RE::UserEvents::GetSingleton();
-			const bool on = settings.showHints && events && !state.dropped && Held() && !state.closeAsked;
+			const bool on = settings.showHints && events && !state.dropped && Held() && !state.closeAsked && !state.tome.spell;
 			state.hintsIn -= a_delta;
 			if (on && state.hintsIn <= 0.0f) {
 				state.hintsIn = kHintsEvery;
@@ -4112,7 +4352,7 @@ namespace Reader
 				const auto                device = pad ? RE::INPUT_DEVICE::kGamepad : RE::INPUT_DEVICE::kKeyboard;
 				std::vector<Pages::Hint>  hints;
 				const auto                add = [&](std::initializer_list<Pages::Key> a_keys, const char* a_text) {
-                    Pages::Hint hint{ {}, a_text };
+                    Pages::Hint hint{ {}, a_text, {} };
                     for (const auto& key : a_keys) {
                         if (!key.name.empty()) {
                             hint.keys.push_back(key);
@@ -4121,6 +4361,25 @@ namespace Reader
                     if (!hint.keys.empty()) {
                         hints.push_back(std::move(hint));
                     }
+				};
+				const auto easy = EasyText::Key(device);
+				const auto textKey = easy ? HintKey(Keys::Code(device, easy)) : Pages::Key{};
+				if (EasyText::IsOpen()) {
+					Pages::Key scroll{ "Mouse wheel", "Wheel" };
+					if (pad) {
+						scroll = { "RS", PlayStationButtons() ? "PS3_RS" : "360_RS" };
+					}
+					add({ scroll }, "Scroll");
+					add({ textKey }, "Close the text");
+					Hints::Set(hints);
+					Hints::Fade(on, a_delta);
+					return;
+				}
+				// (the hint added last has the same key as the text: see TextKey)
+				const auto held = [&](const RE::BSFixedString& a_event) {
+					if (!hints.empty() && IsTextKey(device, a_event)) {
+						hints.back().more = "(hold)";
+					}
 				};
 				const auto back = KeyFor(events->prevPage, device, Context::kBook);
 				const auto next = KeyFor(events->nextPage, device, Context::kBook);
@@ -4131,30 +4390,67 @@ namespace Reader
 				}
 				if (state.kind == Kind::kNote && !state.metrics.wide) {
 					add({ KeyFor(events->readyWeapon, device, Context::kGameplay) }, "Change grip");
+					held(events->readyWeapon);
 				}
 				if (pad) {
-					add({ HintKey(280), HintKey(281) }, "Zoom");
+					if (!PagesOnTriggers(*events)) {
+						add({ HintKey(Keys::kPadLT), HintKey(Keys::kPadRT) }, "Zoom");
+					}
 				} else {
 					add({ { "Mouse wheel", "Wheel" } }, "Zoom");
 				}
 				if (state.zoom.want >= kZoomedIn) {
 					Pages::Key look{ "Mouse", "MouseMove" };
 					if (pad) {
-						look = { "RS", HintKey(276).icon.starts_with("PS3") ? "PS3_RS" : "360_RS" };
+						look = { "RS", PlayStationButtons() ? "PS3_RS" : "360_RS" };
 					}
 					add({ look }, "Look over the page");
 				}
+				add({ textKey }, "Show the text");
 				add({ KeyFor(events->togglePOV, device, Context::kGameplay) }, "1st / 3rd person");
+				held(events->togglePOV);
 				if (!state.eyeWanted) {
 					add({ KeyFor(events->sneak, device, Context::kGameplay) }, "Swap shoulder");
+					held(events->sneak);
 				}
 				if (const auto ref = state.pending.ref.get(); state.fromWorld && ref && state.pending.book && state.pending.book->CanBeTaken()) {
 					add({ KeyFor(events->activate, device, Context::kGameplay) }, ref->IsCrimeToActivate() ? "Steal" : "Take");
+					held(events->activate);
 				}
-				add({ HintKey(pad ? 277 : 0x0F) }, !state.fromWorld ? "Put away" : FallsWhenDone() ? "Drop" : "Put back");
+				auto away = pad ? KeyFor(events->cancel, device, Context::kMenuMode) : HintKey(0x0F);
+				if (away.name.empty()) {
+					away = HintKey(Keys::kPadB);
+				}
+				add({ away }, !state.fromWorld ? "Put away" : FallsWhenDone() ? "Drop" : "Put back");
 				Hints::Set(hints);
 			}
 			Hints::Fade(on, a_delta);
+		}
+
+		// A mod that takes books instead of reading them may do so only once the reading has begun: it sends the Book Menu away, or
+		// the item is gone from its place before the hands have it. (What has scripts of its own may be taken by its quest: that is
+		// read on.) True: nothing was taken out yet, it is over
+		bool NotReadAfterAll()
+		{
+			const bool hidden = bookMenuHidden.exchange(false);
+			const auto ref = state.pending.ref.get();
+			const bool waiting = state.phase == Phase::kWaitInventory || state.phase == Phase::kSheathe;
+			const bool world = waiting ? static_cast<bool>(state.pending.ref) : state.fromWorld;
+			if (!world || state.closeAsked || state.leaving || state.dropped) {
+				return false;
+			}
+			const bool taken = !state.scripted && (waiting || state.phase == Phase::kBring) && (!ref || ref->IsDisabled() || ref->IsDeleted());
+			if (!taken && !hidden) {
+				return false;
+			}
+			logs::info("{} isn't read after all: another mod {}", BookName(state.pending.book), taken ? "took it" : "closed it");
+			if (waiting) {
+				state = {};
+				return true;
+			}
+			CheckTaken();
+			state.closeAsked = true;
+			return false;
 		}
 
 		void Update(float a_delta)
@@ -4162,11 +4458,16 @@ namespace Reader
 			frameDelta = a_delta;
 			if (abortRequested.exchange(false) && Active()) {
 				logs::info("Reading dropped (loading screen)");
+				if (state.phase == Phase::kFloat) {
+					LearnTome();
+				}
 				Camera::Stop();
 				Finish();
+				Tome::Drop();
 				return;
 			}
 			if (!Active()) {
+				otherUi.before.clear();
 				mouseX = 0;
 				mouseY = 0;
 				hitRequested = kNoHit;
@@ -4182,24 +4483,31 @@ namespace Reader
 				return;
 			}
 			if (state.toSet) {
+				Tome::Drop();  // (the last one's specks: the pictures are the pages' now)
 				Pages::Open(std::move(*state.toSet));
 				state.toSet.reset();
 			}
 			state.clock += a_delta;
 			state.paperTime += a_delta;
 			if (state.hudHidden) {
-				const bool announcing = Announcing();
-				if (std::exchange(state.announcing, announcing) != announcing) {
-					logs::debug("{}", announcing ? "The HUD has a quest or a skill to tell: it is shown meanwhile" : "The HUD is hidden again");
-				}
-				HideHud(!announcing && !TypingElsewhere() && !CoveringMenuOpen());  // (the game shows its HUD again when a menu closes)
+				HideHud(!TypingElsewhere() && !CoveringMenuOpen());
 			}
 			UpdateMenuOver();
+			if (state.feetHeld && !FeetStill()) {
+				RestoreControls();  // (it has left the hands)
+			}
 			HoldFeet();
+			WatchFeet(a_delta);
 			if (state.phase != Phase::kWaitInventory && state.phase != Phase::kSheathe) {
 				UpdateSeat(a_delta, false);
 			}
-			if (HurtByHit(a_delta) && Settings::Copy().dropWhenHit) {
+			const bool hurt = HurtByHit(a_delta) && Settings::Copy().dropWhenHit;
+			if (state.phase == Phase::kFloat && (hurt || KnockedDown())) {
+				LearnTome();
+				Drop();
+				return;
+			}
+			if (hurt) {
 				if (InHand()) {
 					Drop();
 					return;
@@ -4212,6 +4520,9 @@ namespace Reader
 				Drop();
 				return;
 			}
+			if (NotReadAfterAll()) {
+				return;
+			}
 			switch (state.phase) {
 			case Phase::kWaitInventory:
 				if (!MenuOpen(RE::InventoryMenu::MENU_NAME) && !MenuOpen(RE::TweenMenu::MENU_NAME)) {
@@ -4222,13 +4533,20 @@ namespace Reader
 						Start();
 					} else if (state.cameraWait += a_delta; state.cameraWait > kCameraBack || !PassingCamera()) {
 						const auto pending = state.pending;
+						const auto spell = state.tome.spell;
 						logs::info("{} read the game's way (the camera didn't come back, it is {})", BookName(pending.book), CameraId());
 						state = {};
+						if (spell) {
+							Tome::Drop();
+							Learn(pending.book, spell);
+							return;
+						}
 						openBook(pending.description.c_str(), pending.extra, pending.ref.get().get(), pending.book, pending.pos, pending.rot, pending.scale, pending.useDefaultPos);
 					}
 				} else if (state.clock > kInventoryWait) {
 					logs::info("The inventory didn't close: nothing taken out");
 					state = {};
+					Tome::Drop();
 				}
 				return;
 			case Phase::kSheathe:
@@ -4292,7 +4610,9 @@ namespace Reader
 				holdBookMenu = false;
 				return;
 			}
-			HearHudMessage(a_menu, a_type, a_data);
+			if (!ownMessage && (a_type == RE::UI_MESSAGE_TYPE::kHide || a_type == RE::UI_MESSAGE_TYPE::kForceHide) && Active() && a_menu == RE::BookMenu::MENU_NAME) {
+				bookMenuHidden = true;
+			}
 			addMessage(a_queue, a_menu, a_type, a_data);
 		}
 
@@ -4320,12 +4640,116 @@ namespace Reader
 			}
 		}
 
+		void ForgetKeys()
+		{
+			stickX = 0.0f;
+			stickY = 0.0f;
+			triggers[0] = 0.0f;
+			triggers[1] = 0.0f;
+			wheel = 0;
+			openRequested = false;
+			gripRequested = false;
+			closeRequested = false;
+			takeRequested = false;
+		}
+
+		// a spell tome's model: it has to open like the game's books do
+		bool PrepareTome(int a_school)
+		{
+			const auto model = state.takeOut.get();
+			if (!model || !state.metrics.rigged) {
+				return false;
+			}
+			for (int i = 0; i < 4; ++i) {
+				const auto page = model->GetObjectByName(std::format("Base Page{}", i + 1));
+				if (!MaterialOf(page ? page->AsGeometry() : nullptr)) {
+					return false;
+				}
+			}
+			if (const auto text = model->GetObjectByName("PageText")) {
+				text->SetAppCulled(true);
+			}
+			Tome::Take(model, a_school);
+			return true;
+		}
+
+		// A spell tome used in the inventory: the menu hears that nothing was used up, the hands take the book out. True: they do.
+		bool OpenTome(RE::TESObjectBOOK* a_book)
+		{
+			const auto spell = a_book->GetSpell();
+			if (!spell) {
+				logs::info("{} used the game's way (it teaches no spell)", BookName(a_book));
+				return false;
+			}
+			if (Player()->HasSpell(spell)) {
+				logs::info("{} used the game's way ({} {:08X} is known already: the game keeps the tome)", BookName(a_book), spell->GetName(), spell->GetFormID());
+				return false;
+			}
+			if (Active() && state.tome.spell && state.pending.book == a_book && !state.dropped && !state.tome.learned) {
+				return true;
+			}
+			const auto settings = Settings::Copy();
+			const bool inventory = MenuOpen(RE::InventoryMenu::MENU_NAME);
+			if ((state.dropped || state.phase == Phase::kStow || state.phase == Phase::kRelease) && GetCurrentThreadId() == mainThread) {
+				Camera::Stop();
+				Finish();
+			}
+			const char* why = !settings.enabled || !settings.tomes || !settings.fromInventory ? "off in the settings" : !inventory ? "not from the inventory" :
+			                  !AnimFiles::Ready() || Clips::tomeFloat.frames.empty() ? "the animation files are missing" : Active() ? "already reading" : NotFreeReason();
+			if (!why && !OnlyGameMenus(true)) {
+				why = "another menu is open";
+			}
+			const int school = Tome::SchoolOf(spell);
+			if (!why) {
+				Tome::Drop();
+				Pages::Close();
+				state = {};
+				state.pending.book = a_book;
+				state.fromInventory = true;
+				state.carried = true;
+				state.shoulder.Set(settings.leftShoulder ? -1.0f : 1.0f);
+				LoadTakeOut();
+				if (!PrepareTome(school)) {
+					logs::info("{}: its model {} doesn't open like a book: the game's tome instead", BookName(a_book), state.modelPath);
+					state.modelPath = Tome::Model(school);
+					state.takeOut = LoadModel(state.modelPath.c_str());
+					state.metrics = Measure(state.kind, state.takeOut.get());
+					if (!PrepareTome(school)) {
+						why = "no model that opens";
+						state = {};
+					}
+				}
+			}
+			if (why) {
+				logs::info("{} used the game's way ({}; camera {})", BookName(a_book), why, CameraId());
+				return false;
+			}
+			state.tome.spell = spell;
+			logs::info("{}: a spell tome, {}, model {}", BookName(a_book), Tome::Name(school), state.modelPath);
+			ForgetKeys();
+			state.phase = Phase::kWaitInventory;
+			CloseInventoryMenus();
+			return true;
+		}
+
+		// TESObjectBOOK::Read (SE 17439 / AE 17842): teaches the spell or the skill; true: the tome is used up
+		bool ReadBookDetour(RE::TESObjectBOOK* a_book, RE::TESObjectREFR* a_reader)
+		{
+			if (a_book && a_reader && a_reader == Player() && a_book->TeachesSpell() && OpenTome(a_book)) {
+				return false;
+			}
+			return readBook(a_book, a_reader);
+		}
+
 		// the Book Menu opener (SE 50122 / AE 51053): every book, note and letter goes through it
 		void OpenBookDetour(const RE::BSString& a_description, const RE::ExtraDataList* a_extra, RE::TESObjectREFR* a_ref, RE::TESObjectBOOK* a_book,
 			const RE::NiPoint3& a_pos, const RE::NiMatrix3& a_rot, float a_scale, bool a_useDefaultPos)
 		{
 			if (!a_book) {
 				return openBook(a_description, a_extra, a_ref, a_book, a_pos, a_rot, a_scale, a_useDefaultPos);
+			}
+			if (Active() && state.tome.spell && state.pending.book == a_book && (!a_ref || state.phase == Phase::kWaitInventory)) {
+				return;  // (the menu goes on with a tome that wasn't used up at once)
 			}
 			const auto settings = Settings::Copy();
 			const Kind kind = IsNote(a_book) ? Kind::kNote : Kind::kBook;
@@ -4380,17 +4804,14 @@ namespace Reader
 			holdBookMenu = true;
 			openBook(a_description, a_extra, a_ref, a_book, a_pos, a_rot, a_scale, a_useDefaultPos);
 			if (std::exchange(holdBookMenu, false)) {
-				logs::warn("The game didn't ask for its Book Menu the usual way");
+				// The game's opener didn't open anything: another mod that hooked it too does something else with the book (takes it).
+				logs::info("{} isn't read after all (another mod took it over): nothing for the hands", BookName(a_book));
+				state = {};
+				return;
 			}
-			stickX = 0.0f;
-			stickY = 0.0f;
-			triggers[0] = 0.0f;
-			triggers[1] = 0.0f;
-			wheel = 0;
-			openRequested = false;
-			gripRequested = false;
-			closeRequested = false;
-			takeRequested = false;
+			state.scripted = a_ref && ReadEvent::Scripted(*a_ref);
+			bookMenuHidden = false;
+			ForgetKeys();
 			if (inventory || !PlainCamera()) {
 				if (!PlainCamera()) {
 					logs::debug("The camera is a menu's or on its way ({}): waiting for it", CameraId());
@@ -4417,6 +4838,7 @@ namespace Reader
 				func(a_this, a_delta);
 				mainThread = GetCurrentThreadId();
 				Update(a_delta);
+				UpdateText();
 				if (!Active() && animationsRequested.exchange(false)) {
 					AnimFiles::Load(AnimationFolder());
 				}
@@ -4428,7 +4850,10 @@ namespace Reader
 				Falling::Tick(a_delta);
 				Pages::Tick();
 				UpdateHandOver(a_delta);
-				KeepStand(Active() && (!state.dropped || state.handed.on));
+				KeepStand((Active() && (!state.dropped || state.handed.on)) || Tome::Busy());
+				Tome::Tick(a_delta, stand.get());
+				HudMode::Tick();
+				Overlays::Tick();
 				Camera::Update(a_delta);
 				Camera::PlaceAgain();
 				UpdateHead();
@@ -4586,7 +5011,12 @@ namespace Reader
 
 		bool MatchesMapped(const RE::ButtonEvent* a_button, const RE::BSFixedString& a_event, RE::ControlMap::InputContextID a_context)
 		{
-			return std::ranges::contains(MappedKeys(a_event, a_button->GetDevice(), a_context), a_button->GetIDCode());
+			const auto device = a_button->GetDevice();
+			if (device == RE::INPUT_DEVICE::kGamepad) {
+				const int code = Keys::Code(a_button);
+				return code != Keys::kNone && OnPad(a_event, a_context, code);
+			}
+			return std::ranges::contains(MappedKeys(a_event, device, a_context), a_button->GetIDCode());
 		}
 
 		std::span<const std::string_view> CoveringMenus()
@@ -4665,11 +5095,60 @@ namespace Reader
 			return (ui && ui->GameIsPaused()) || MenuOpen(RE::Console::MENU_NAME) || (controls && controls->GetRuntimeData().textEntryCount > 0);
 		}
 
+		// Esc, Tab, B, or what they were changed to
+		bool IsWayOut(const RE::ButtonEvent* a_button, int a_code, const RE::UserEvents& a_events)
+		{
+			using Context = RE::ControlMap::InputContextID;
+			const auto device = a_button->GetDevice();
+			return (device == RE::INPUT_DEVICE::kKeyboard && (a_code == 0x01 || a_code == 0x0F)) || (device == RE::INPUT_DEVICE::kGamepad && a_code == Keys::kPadB) ||
+			       MatchesMapped(a_button, a_events.cancel, Context::kMenuMode) || MatchesMapped(a_button, a_events.tweenMenu, Context::kGameplay);
+		}
+
+		// Easy2Read's key. Where it is the game's own key for something the hands do too, a tap shows the text and holding it does
+		// that. nullopt: another key.
+		std::optional<bool> TextKey(const RE::ButtonEvent* a_button, const RE::UserEvents& a_events)
+		{
+			constexpr float kHeld = 0.35f;
+			const auto      device = a_button->GetDevice();
+			const auto      key = EasyText::Key(device);
+			if (!key || a_button->GetIDCode() != key || state.tome.spell) {
+				return std::nullopt;
+			}
+			const bool view = IsTextKey(device, a_events.togglePOV);
+			const bool grip = !view && IsTextKey(device, a_events.readyWeapon) && state.kind == Kind::kNote && !state.metrics.wide;
+			const bool shoulder = !view && !grip && IsTextKey(device, a_events.sneak);
+			const bool take = !view && !grip && !shoulder && IsTextKey(device, a_events.activate);
+			if (a_button->IsDown()) {
+				if (EasyText::IsOpen()) {
+					textRequested = kCloseText;
+				} else if (view || grip || shoulder || take) {
+					textPressed = true;
+				} else {
+					textRequested = static_cast<int>(device);
+				}
+			} else if (textPressed && a_button->IsUp()) {
+				textPressed = false;
+				textRequested = static_cast<int>(device);
+			} else if (textPressed && a_button->HeldDuration() >= kHeld) {
+				textPressed = false;
+				if (view) {
+					switchRequested = true;
+				} else if (grip) {
+					gripRequested = state.phase == Phase::kReading;
+				} else if (shoulder) {
+					shoulderRequested = Held();
+				} else {
+					takeRequested = state.phase != Phase::kBring;
+				}
+			}
+			return true;
+		}
+
 		// the keys while something is read; false: not ours
 		bool ReadingKey(const RE::ButtonEvent* a_button, int a_code, const RE::UserEvents& a_events)
 		{
 			using Context = RE::ControlMap::InputContextID;
-			if (state.dropped || !Out() || TypingElsewhere()) {
+			if (state.dropped || !(Out() || Floating()) || TypingElsewhere()) {
 				return false;
 			}
 			const bool reading = state.phase == Phase::kReading;
@@ -4679,6 +5158,27 @@ namespace Reader
 			const auto id = a_button->GetIDCode();
 			const bool pad = device == RE::INPUT_DEVICE::kGamepad;
 			const bool keyboard = device == RE::INPUT_DEVICE::kKeyboard;
+			if (const auto text = TextKey(a_button, a_events)) {
+				return *text;
+			}
+			if (EasyText::IsOpen()) {
+				// (the wheel and the scroll bar are its own, the rest does nothing but the way out: that closes the text first)
+				if (device == RE::INPUT_DEVICE::kMouse) {
+					return id != 0 && id != RE::BSWin32MouseDevice::Key::kWheelUp && id != RE::BSWin32MouseDevice::Key::kWheelDown;
+				}
+				triggers[0] = 0.0f;
+				triggers[1] = 0.0f;
+				if (IsWayOut(a_button, a_code, a_events)) {
+					if (down) {
+						textRequested = kCloseText;
+					}
+					return true;
+				}
+				return (pad && (a_code == Keys::kPadLT || a_code == Keys::kPadRT)) ||
+				       std::ranges::any_of(std::array{ &a_events.nextPage, &a_events.prevPage }, [&](const auto* a_key) { return MatchesMapped(a_button, *a_key, Context::kBook); }) ||
+				       std::ranges::any_of(std::array{ &a_events.readyWeapon, &a_events.togglePOV, &a_events.sneak, &a_events.activate, &a_events.quicksave, &a_events.quickload },
+						   [&](const auto* a_key) { return MatchesMapped(a_button, *a_key, Context::kGameplay); });
+			}
 			if (device == RE::INPUT_DEVICE::kMouse && (id == RE::BSWin32MouseDevice::Key::kWheelUp || id == RE::BSWin32MouseDevice::Key::kWheelDown)) {
 				if (down && held) {
 					wheel += id == RE::BSWin32MouseDevice::Key::kWheelUp ? 1 : -1;
@@ -4691,12 +5191,15 @@ namespace Reader
 				}
 				return true;
 			}
-			if (pad && (a_code == 280 || a_code == 281)) {  // LT, RT
-				triggers[a_code == 281 ? 1 : 0] = a_button->IsUp() ? 0.0f : a_button->Value();
+			if (pad && (a_code == Keys::kPadLT || a_code == Keys::kPadRT) && !PagesOnTriggers(a_events)) {
+				triggers[a_code == Keys::kPadRT ? 1 : 0] = a_button->IsUp() ? 0.0f : a_button->Value();
 				return true;
 			}
 			const int dir = MatchesMapped(a_button, a_events.nextPage, Context::kBook) ? 1 : MatchesMapped(a_button, a_events.prevPage, Context::kBook) ? -1 : 0;
 			if (dir != 0) {
+				if (state.tome.spell) {
+					return true;  // (it opens by itself, and there is nothing to turn)
+				}
 				if (down && reading) {
 					(state.kind == Kind::kNote ? flipRequested : pageRequested) = dir;
 				} else if (down && dir > 0 && state.kind == Kind::kBook && state.phase != Phase::kOpen) {
@@ -4725,20 +5228,75 @@ namespace Reader
 			if (MatchesMapped(a_button, a_events.sprint, Context::kGameplay)) {
 				return !a_button->IsUp();  // (the feet stand still; a key held since before is let go as usual)
 			}
-			if ((keyboard && (a_code == 0x01 || a_code == 0x0F)) || (pad && a_code == 277)) {  // Esc, Tab, B
+			if (IsWayOut(a_button, a_code, a_events)) {
 				if (down) {
 					closeRequested = true;
 				}
 				return true;
 			}
 			if (MatchesMapped(a_button, a_events.activate, Context::kGameplay)) {
-				if (down && state.phase != Phase::kBring) {
+				if (down && state.phase != Phase::kBring && !state.tome.spell) {
 					takeRequested = true;
 				}
 				return true;
 			}
 			// (no saves with the controls switched off)
 			return MatchesMapped(a_button, a_events.quicksave, Context::kGameplay) || MatchesMapped(a_button, a_events.quickload, Context::kGameplay);
+		}
+
+		// Which device the hints are for: whichever was used last. A nudge of the mouse isn't enough (it may be the desk).
+		void WatchDevice(const RE::InputEvent* a_event)
+		{
+			constexpr float kPushed = 0.35f;
+			constexpr int   kMoved = 60;
+			static int      moved{ 0 };
+			if (const auto stick = a_event->AsThumbstickEvent()) {
+				if (std::hypot(stick->xValue, stick->yValue) > kPushed) {
+					gamepad = true;
+					moved = 0;
+				}
+			} else if (const auto mouse = a_event->AsMouseMoveEvent()) {
+				moved = std::min(moved + std::abs(mouse->mouseInputX) + std::abs(mouse->mouseInputY), kMoved);
+				if (moved >= kMoved) {
+					gamepad = false;
+				}
+			} else if (const auto button = a_event->AsButtonEvent(); button && button->IsDown() && button->GetDevice() != RE::INPUT_DEVICE::kNone) {
+				gamepad = button->GetDevice() == RE::INPUT_DEVICE::kGamepad;
+				moved = 0;
+			}
+		}
+
+		// The left stick to the side turns the pages too (the feet stand still). Each push turns one, and it has to have been let
+		// go since the reading began: you may have walked up to the book with it.
+		void TurnWithStick(const RE::ThumbstickEvent& a_stick)
+		{
+			constexpr float kPush = 0.7f;
+			constexpr float kLetGo = 0.35f;
+			const float     x = a_stick.xValue;
+			const auto      now = GetTickCount64();
+			if (now - std::exchange(stickSeen, now) > 200 || std::hypot(x, a_stick.yValue) < kLetGo) {
+				stickLetGo = true;  // (at rest it doesn't tell anything)
+			}
+			if (state.phase != Phase::kReading || state.tome.spell) {
+				stickLetGo = stickLetGo && std::hypot(x, a_stick.yValue) < kLetGo;
+			} else if (stickLetGo && std::abs(x) > kPush && std::abs(x) > 2.0f * std::abs(a_stick.yValue)) {
+				stickLetGo = false;
+				(state.kind == Kind::kNote ? flipRequested : pageRequested) = x > 0.0f ? 1 : -1;
+			}
+		}
+
+		bool WantsToWalk(RE::InputEvent* a_event, const RE::UserEvents* a_events)
+		{
+			if (!a_events || !Active()) {
+				return false;
+			}
+			if (const auto stick = a_event->AsThumbstickEvent()) {
+				return stick->IsLeft() && std::hypot(stick->xValue, stick->yValue) > 0.3f;
+			}
+			const auto button = a_event->AsButtonEvent();
+			return button && button->IsPressed() && std::ranges::any_of(std::array{ &a_events->forward, &a_events->back, &a_events->strafeLeft, &a_events->strafeRight }, [&](const auto* a_key) {
+				return MatchesMapped(button, *a_key, RE::ControlMap::InputContextID::kGameplay);
+			});
 		}
 
 		class EventSink :
@@ -4762,15 +5320,29 @@ namespace Reader
 				HoldFeet();
 				const auto userEvents = RE::UserEvents::GetSingleton();
 				for (auto event = *a_event; event; event = event->next) {
-					if (!state.dropped && !state.leaving && Out() && !TypingElsewhere()) {
+					if (WantsToWalk(event, userEvents)) {
+						moveWish = GetTickCount64();
+					}
+					WatchDevice(event);
+					if (EasyText::IsOpen()) {
+						stickX = 0.0f;  // (the mouse and the sticks are its own)
+						stickY = 0.0f;
+					} else if (!state.dropped && !state.leaving && (Out() || Floating()) && !TypingElsewhere()) {
 						// (they move the letter or the view over it, not the game's camera)
 						if (const auto mouse = event->AsMouseMoveEvent()) {
 							mouseX += std::exchange(mouse->mouseInputX, 0);
 							mouseY += std::exchange(mouse->mouseInputY, 0);
-						} else if (const auto stick = event->AsThumbstickEvent(); stick && stick->IsRight()) {
-							stickX = std::exchange(stick->xValue, 0.0f);
-							stickY = std::exchange(stick->yValue, 0.0f);
+						} else if (const auto stick = event->AsThumbstickEvent()) {
+							if (stick->IsRight()) {
+								stickX = std::exchange(stick->xValue, 0.0f);
+								stickY = std::exchange(stick->yValue, 0.0f);
+							} else {
+								TurnWithStick(*stick);
+							}
 						}
+					} else {
+						stickX = 0.0f;  // (it is a menu's now: not held where it was)
+						stickY = 0.0f;
 					}
 					const auto button = event->AsButtonEvent();
 					if (!button) {
@@ -4778,9 +5350,6 @@ namespace Reader
 					}
 					const int code = Keys::Code(button);
 
-					if (button->IsDown() && button->GetDevice() != RE::INPUT_DEVICE::kNone) {
-						gamepad = button->GetDevice() == RE::INPUT_DEVICE::kGamepad;
-					}
 					if (Active() && userEvents && ReadingKey(button, code, *userEvents)) {
 						// (it's ours: the game and other mods don't get it)
 						button->SetUserEvent(""sv);
@@ -4816,6 +5385,9 @@ namespace Reader
 				if (!Active()) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
+				if (CoveringMenu(a_event->menuName) || a_event->menuName == RE::Console::MENU_NAME || a_event->menuName == RE::LoadingMenu::MENU_NAME || (menu && TakesKeys(*menu))) {
+					EasyText::Close();
+				}
 				if (otherUi.hidden) {
 					// (the player's update, which looks after it, stands still while a menu pauses the game)
 					if (CoveringMenu(a_event->menuName) || a_event->menuName == RE::Console::MENU_NAME || a_event->menuName == RE::LoadingMenu::MENU_NAME ||
@@ -4827,7 +5399,9 @@ namespace Reader
 					abortRequested = true;
 				} else if (a_event->menuName == RE::BookMenu::MENU_NAME) {
 					logs::warn("The game's Book Menu opened over the reading: closed");
+					ownMessage = true;
 					QueueMenu(RE::BookMenu::MENU_NAME, RE::UI_MESSAGE_TYPE::kHide);
+					ownMessage = false;
 				} else if (state.phase != Phase::kWaitInventory && a_event->menuName != RE::MessageBoxMenu::MENU_NAME && CoveringMenu(a_event->menuName)) {
 					logs::info("{} opened over the reading: putting it away", a_event->menuName.c_str());
 					MenuOver();
@@ -4871,6 +5445,7 @@ namespace Reader
 	void InstallLateHooks()
 	{
 		Hook::Attach(openBook, &OpenBookDetour, REL::RelocationID(50122, 51053), "the Book Menu opener");
+		Hook::Attach(readBook, &ReadBookDetour, REL::RelocationID(17439, 17842), "the reading of spell tomes");
 		Hook::Attach(addMessage, &AddMessageDetour, REL::RelocationID(13530, 13631), "the menu messages");
 		Hook::Attach(specialIdles, &SpecialIdlesDetour, REL::RelocationID(38308, 39281), "the random idles");
 		OtherTexts::Install();
@@ -4882,18 +5457,27 @@ namespace Reader
 		InstallSkeletonHook();
 		REL::Relocation<std::uintptr_t> player{ RE::VTABLE_PlayerCharacter[0] };
 		PlayerUpdate::func = player.write_vfunc(0xAD, PlayerUpdate::thunk);
-		PlayerMoves::func = player.write_vfunc(REL::Module::IsVR() ? 0x11C : 0x11A, PlayerMoves::thunk);
-		REL::Relocation<std::uintptr_t> movement{ RE::VTABLE_MovementHandler[0] };
-		MovementKeys::func = movement.write_vfunc(0x01, MovementKeys::thunk);
 		REL::Relocation<std::uintptr_t> menuOpen{ RE::VTABLE_MenuOpenHandler[0] };
 		MenuOpenButton::func = menuOpen.write_vfunc(REL::VersionShift(0x05, 2, SKSE::RUNTIME_SSE_1_7_99), MenuOpenButton::thunk);
 		Camera::InstallHooks(AfterCamera, LimitCamera);
-		logs::info("Hooked PlayerCharacter::Update and ModifyMovementData, MovementHandler::CanProcess, MenuOpenHandler::ProcessButton");
+		logs::info("Hooked PlayerCharacter::Update and MenuOpenHandler::ProcessButton");
+	}
+
+	// What holds the feet has the last word only on top of other mods' hooks: those that change how the player walks came first.
+	void InstallFeetHooks()
+	{
+		REL::Relocation<std::uintptr_t> player{ RE::VTABLE_PlayerCharacter[0] };
+		PlayerMoves::func = player.write_vfunc(kModifyMovementData, PlayerMoves::thunk);
+		REL::Relocation<std::uintptr_t> movement{ RE::VTABLE_MovementHandler[0] };
+		MovementKeys::func = movement.write_vfunc(0x01, MovementKeys::thunk);
+		logs::info("Hooked PlayerCharacter::ModifyMovementData and MovementHandler::CanProcess");
 	}
 
 	void OnDataLoaded()
 	{
 		InstallLateHooks();
+		InstallFeetHooks();
+		HudMode::Install();
 		AnimFiles::Load(AnimationFolder());
 		Pages::Install();
 		if (const auto ui = RE::UI::GetSingleton()) {
@@ -4915,6 +5499,8 @@ namespace Reader
 
 	void Reset()
 	{
+		EasyText::Close();
+		Tome::Drop();
 		KeepStand(false);
 		ImprovedCamera::ShowBody();
 		if (Active()) {

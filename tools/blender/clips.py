@@ -290,6 +290,46 @@ def BookIn(s):
     return -1, GONE
 
 
+# ---- a spell tome: the hands let go, the open book hangs in the air by itself and is gone at the end
+def TomeFloat(s):
+    LET, AWAY, GONE, END = 7, 30, 108, 140          # the fingers let go; the hands rest beside it; nothing is left of the book; standing
+    s.cover_angle(0, 1)
+    on(s, "R", "BookOpenR"); on(s, "L", "BookOpenL")
+    s.elbow("L", 0, L_ELBOW); s.elbow("R", 0, (36, -12, 62))
+    # it lifts itself out of the hands, higher and a little further away, and sways
+    at = np.array([-3.0, 28.5, 96.5])
+    for f, d, tilt, yaw, up, roll in ((0, (0, 0, 0), 37, 2, -6, 0), (5, (0, 0, 0.25), 37, 2, -6, 0), (14, (0.1, 0.6, 2.4), 39, 2, -3.5, 0.5), (26, (0.1, 1.5, 5.6), 43, 1, -1.5, 1.2),
+                                      (40, (0, 2.0, 7.6), 46, 0, -1, 0.4), (56, (0, 2.1, 7.3), 47, -0.5, -1, -0.8), (74, (0, 2.2, 8.3), 47, 0, -1, -0.3), (92, (0, 2.2, 8.8), 48, 0.5, -1, 0.6), (GONE, (0, 2.3, 9.8), 48, 0, -1, 0)):
+        s.move(s.item, f, vee(at + d, tilt, yaw, up, roll))
+    # the fingers open, the hands sink out from under it and part, the palms still up; when it is gone they go down
+    for d, x in (("R", 1), ("L", -1)):
+        g = "BookOpen" + d
+        s.weight(d, "Grip", 3, 1); s.weight(d, "Grip", 12, 0)
+        s.fingers(d, 2, curl(g)); s.fingers(d, LET, thumb_off(curl(g), 0.8)); s.fingers(d, 15, OPEN_HAND)
+        lag = 0 if d == "R" else 2
+        start = BOOK @ grip(g)
+        low = start.copy(); low[:3, 3] += (x * 1.6, -0.6, -1.8)
+        free(s, d, 3, start); free(s, d, 11, low)
+        free(s, d, 19 + lag, hand((x * 17.0, 23.5, 87.5), (-x * 0.12, 0.93, 0.05), (-x * 0.62, -0.1, 0.78)))
+        free(s, d, AWAY + lag, hand((x * 19.5, 20.0, 84.0), (x * 0.1, 0.97, -0.02), (-x * 0.55, -0.08, 0.84)), shape(0.16, 0.26, 0.05, (-0.12, -0.1, 0.0)))
+        free(s, d, 62 + lag, hand((x * 20.3, 19.6, 84.9), (x * 0.14, 0.97, 0.03), (-x * 0.5, -0.05, 0.86)), shape(0.12, 0.2, 0.06, (-0.14, -0.1, 0.0)))
+        free(s, d, 96 + lag, hand((x * 20.0, 19.2, 83.6), (x * 0.12, 0.97, -0.05), (-x * 0.55, -0.08, 0.83)), shape(0.18, 0.3, 0.04, (-0.05, -0.08, 0.05)))
+        free(s, d, 112 + lag, hand((x * 20.0, 12.0, 75.0), (x * 0.06, 0.72, -0.68), (-x * 0.86, -0.3, 0.3)), LOOSE)
+        free(s, d, 126 + lag, hand((x * 18.8, 2.5, 69.8), (x * 0.02, 0.32, -0.94), (-x * 0.82, -0.55, -0.1)), LOOSE)
+        free(s, d, END, SIDE_R if d == "R" else SIDE_L, LOOSE)
+        s.elbow(d, AWAY, (x * 40, -16, 60)); s.elbow(d, 96, (x * 40, -16, 60)); s.elbow(d, END, (x * 40, -30, 70))
+        s.slide("Slider Holds " + d, 4, 1); s.slide("Slider Holds " + d, 11, 0)
+    s.slide("Slider Opened", 0, 1); s.slide("Slider Behind R", 4, 1); s.slide("Slider Behind R", 11, 0)
+    # the eyes follow it up
+    body(s, 0, READ)
+    body(s, 12, READ, chest=(-0.5, 0, 0), neck=(-1, 0, 0), head=(-2, 0, 0))
+    body(s, 32, READ, spine=(-0.5, 0, 0), chest=(-4, -2, 0), neck=(-7, 0, 0), head=(-10, 0, 0), shoulders={"R": (-5, 0), "L": (-5, 0)})
+    body(s, 70, READ, spine=(-0.5, 0, 0), chest=(-3.2, -3, 0), neck=(-7.5, 1, 0), head=(-12, 1, 0), shoulders={"R": (-4, 0), "L": (-4, 0)})
+    body(s, 98, READ, spine=(-0.5, 0, 0), chest=(-4.5, -3, 0), neck=(-9.5, 0, 0), head=(-16, 0, 0), shoulders={"R": (-6, 0), "L": (-6, 0)})
+    body(s, 118, STAND, chest=(0.8, -1, 0), neck=(1, 0, 0), head=(2, 0, 0)); body(s, END, STAND)
+    return -1, GONE
+
+
 # ---- the pages: the right hand turns them, forward and back, the left one keeps carrying the book
 def fingers_(knuckle, middle, spread, thumb):
     return np.array([x for i in range(4) for x in (knuckle * (1 + 0.1 * i), middle * (1 + 0.1 * i), spread[i])] + list(thumb), float)
@@ -691,7 +731,7 @@ def BookGripThick(s):
     grips(s, "Thick")
 
 
-BOOKS = [BookOut, BookOpen, BookRead, BookNext, BookPrev, BookClose, BookIn, BookGripThin, BookGripThick]
+BOOKS = [BookOut, BookOpen, BookRead, BookNext, BookPrev, BookClose, BookIn, TomeFloat, BookGripThin, BookGripThick]
 NOTES = [NoteOut, NoteRead, NoteBack, NoteFlip, NoteNext, NoteNextBack, NoteIn]
 MAPS = [MapOut, MapRead, MapIn]
 

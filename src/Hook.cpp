@@ -119,4 +119,24 @@ namespace Hook
 		logs::info("Hooked {}{}", a_name, hooked ? " (another mod's hook is there too)" : "");
 		return true;
 	}
+
+	void* ModuleOf(const void* a_address)
+	{
+		HMODULE module = nullptr;
+		if (a_address) {
+			GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(a_address), &module);
+		}
+		return module;
+	}
+
+	std::string NameOf(void* a_module)
+	{
+		std::array<wchar_t, 1024> path{};
+		const auto                length = a_module ? GetModuleFileNameW(static_cast<HMODULE>(a_module), path.data(), static_cast<DWORD>(path.size())) : 0;
+		std::string               name;
+		for (const auto letter : std::filesystem::path(std::wstring_view(path.data(), length)).stem().wstring()) {
+			name += letter < 0x80 ? static_cast<char>(letter) : '?';
+		}
+		return name;
+	}
 }

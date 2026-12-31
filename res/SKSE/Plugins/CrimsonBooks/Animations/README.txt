@@ -27,6 +27,7 @@ NoteBack                its back is read (one pose)
 NoteNext, NoteNextBack  a long letter, read on its front, on its back: the free hand draws the front sheet off and puts it
                         behind the other one (the way back is the same backwards)
 MapOut, MapRead, MapIn  a wide fishing map in both hands: taken out, read (one pose), put away
+TomeFloat               a spell tome: the hands let the open book go and it floats; it falls apart from 1.35 to 3.35 s
 BookClose               the book is closed
 BookIn, NoteIn          put away
 BookGripThin,           the hands on a thin and on a thick book. Four poses, one second apart: an ordinary book open,

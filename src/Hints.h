@@ -11,11 +11,5 @@ namespace Hints
 	void Fade(bool a_shown, float a_delta);
 	void Hide();
 
-	// Are they still drawn? Watch: from now on; Lost: a second's frames went by and nothing asked for them (never without SKSE
-	// Menu Framework). Seen: they were asked for (any thread).
-	void Watch();
-	bool Lost();
-	void Seen();
-
 	float Alpha();  // any thread: how much is seen now (0 too when the game stands still)
 }

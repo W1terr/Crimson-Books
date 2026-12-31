@@ -58,6 +58,7 @@ namespace Clips
 		float              letAt{ -1.0f };   // .. to here (in the way back it's the other way round: seconds from its end)
 	};
 	inline Clip bookOut, bookOpen, bookRead, bookNext, bookPrev, bookClose, bookIn;
+	inline Clip tomeFloat;  // a spell tome: the hands let it go, it hangs in the air
 	inline Clip noteOut, noteRead, noteFlip, noteBack, noteUnflip, noteIn;
 	// a letter of more sheets, read from its front, from its back: the free hand draws the front one off and puts it behind; the
 	// same way back. (No frames: the files aren't there; it's read as one sheet then.)

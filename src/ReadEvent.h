@@ -19,4 +19,6 @@ namespace ReadEvent
 	Listeners Find(RE::TESObjectBOOK* a_book, const RE::ExtraDataList* a_extra, RE::TESObjectREFR* a_ref);
 
 	void Tell(const Listeners& a_listeners);  // main thread
+
+	bool Scripted(const RE::TESObjectREFR& a_ref);  // scripts of its own, or a quest's
 }

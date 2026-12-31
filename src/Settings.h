@@ -11,10 +11,13 @@ namespace Settings
 		// what is taken into the hands
 		bool books{ true };
 		bool notes{ true };            // notes, letters and treasure maps
+		bool tomes{ true };            // spell tomes shine, float and fall apart (else they are gone at once, as in the game)
 		bool fromInventory{ true };    // reading from the inventory closes it and takes the item out
 		bool backToInventory{ true };  // ... and opens it again afterwards
-		bool hideHud{ true };          // everything else on the screen
+		bool tomeToInventory{ false };  // ... after a spell was learned from a tome
+		bool hideHud{ true };          // all of the HUD but what it has to tell
 
+		bool  firstPerson{ false };  // the camera goes to the eyes, also when the game is in 3rd person
 		float lookAround{ 1.0f };  // how far the camera goes with the mouse (0 = not at all)
 		bool  leftShoulder{ false };  // 3rd person: the camera is over the left shoulder (the swap key changes it)
 
@@ -29,6 +32,7 @@ namespace Settings
 		bool  showHints{ true };
 		float hintHeight{ 0.92f };  // of the screen, from the top
 		float hintSize{ 0.85f };
+		int   padButtons{ 0 };  // a gamepad's: Keys::Pad
 
 		// attacked while reading
 		bool dropWhenHit{ true };

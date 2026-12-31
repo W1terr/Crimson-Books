@@ -30,9 +30,12 @@ namespace Settings
 			a_fn("enabled", a_v.enabled);
 			a_fn("books", a_v.books);
 			a_fn("notes", a_v.notes);
+			a_fn("tomes", a_v.tomes);
 			a_fn("fromInventory", a_v.fromInventory);
 			a_fn("backToInventory", a_v.backToInventory);
+			a_fn("tomeToInventory", a_v.tomeToInventory);
 			a_fn("hideHud", a_v.hideHud);
+			a_fn("firstPerson", a_v.firstPerson);
 			a_fn("lookAround", a_v.lookAround);
 			a_fn("leftShoulder", a_v.leftShoulder);
 			a_fn("leftHand", a_v.leftHand);
@@ -42,6 +45,7 @@ namespace Settings
 			a_fn("showHints", a_v.showHints);
 			a_fn("hintHeight", a_v.hintHeight);
 			a_fn("hintSize", a_v.hintSize);
+			a_fn("padButtons", a_v.padButtons);
 			a_fn("dropWhenHit", a_v.dropWhenHit);
 			a_fn("readyWeapons", a_v.readyWeapons);
 			a_fn("language", a_v.language);
@@ -57,6 +61,7 @@ namespace Settings
 		{
 			a_v.hintHeight = Step(a_v.hintHeight, 0.01f, 0.05f, 0.98f);
 			a_v.hintSize = Step(a_v.hintSize, 0.05f, 0.5f, 2.0f);
+			a_v.padButtons = std::clamp(a_v.padButtons, 0, 2);
 			a_v.lookAround = Step(a_v.lookAround, 0.05f, 0.0f, 1.5f);
 			a_v.animationSpeed = Step(a_v.animationSpeed, 0.05f, 0.3f, 3.0f);
 		}

@@ -11,4 +11,8 @@ namespace Hook
 	{
 		return AttachTo(a_id.address(), reinterpret_cast<void*>(a_detour), reinterpret_cast<void**>(&a_original), a_name);
 	}
+
+	// whose code this is: the loaded file it lies in (an HMODULE, nullptr: none), and that one's name
+	void*       ModuleOf(const void* a_address);
+	std::string NameOf(void* a_module);
 }

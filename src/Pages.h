@@ -46,6 +46,11 @@ namespace Pages
 	// asked for in the last frames is kept.
 	RE::NiSourceTexture* Show(int a_page);
 
+	// A picture of the game's whose points go one after the other when the alpha test's threshold rises (Dissolve.h; what is
+	// below a_cutout is gone from the start). nullptr while it is being made, or if it can't be read. Asked for every frame it is
+	// kept. Close() ends these too.
+	RE::NiSourceTexture* Dissolving(const std::string& a_picture, int a_cutout);
+
 	// the hints as one strip, a_size pixels the letters' height, broken into lines at a_width; shown once drawn
 	void  SetHints(const std::vector<Hint>& a_hints, float a_size, int a_width);
 	Strip Hints();  // any thread

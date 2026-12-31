@@ -34,6 +34,9 @@ namespace Strips
 			std::u32string all;
 			for (const auto& hint : a_hints) {
 				all += Typeset::Decode(a_translate(hint.text), {});
+				if (!hint.more.empty()) {
+					all += Typeset::Decode(a_translate(hint.more), {});
+				}
 				for (const auto& key : hint.keys) {
 					all += Typeset::Decode(a_translate(key.name), {});
 				}
@@ -82,7 +85,7 @@ namespace Strips
 				pieces.push_back({ text, true, width, box });
 				width += box + pad * 0.6f;
 			}
-			const auto  text = decode(hint.text);
+			const auto  text = hint.more.empty() ? decode(hint.text) : decode(hint.text) + Typeset::Decode(" ", {}) + decode(hint.more);
 			const float wide = Typeset::Width(a_fonts, font, text, a_size);
 			width += pad * 0.4f;
 			pieces.push_back({ text, false, width, wide });

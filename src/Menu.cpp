@@ -10,7 +10,9 @@
 #include "Menu.h"
 
 #include "AnimFiles.h"
+#include "EasyText.h"
 #include "Hints.h"
+#include "Keys.h"
 #include "Lang.h"
 #include "Reader.h"
 #include "Settings.h"
@@ -101,6 +103,24 @@ namespace Menu
 			}
 		}
 
+		// ---- whose buttons the hints show for a gamepad
+
+		void PadPicker(Settings::Values& a_s)
+		{
+			const std::array names{ T("Automatic"), "Xbox", "PlayStation" };
+			static_assert(static_cast<int>(Keys::Pad::kXbox) == 1 && static_cast<int>(Keys::Pad::kPlayStation) == 2);
+			SetNextItemWidth(kWidth);
+			if (BeginCombo(Id("Gamepad buttons").c_str(), names[static_cast<std::size_t>(std::clamp(a_s.padButtons, 0, 2))])) {
+				for (int i = 0; i < static_cast<int>(names.size()); ++i) {
+					if (Selectable(std::format("{}###Pad{}", names[static_cast<std::size_t>(i)], i).c_str(), a_s.padButtons == i)) {
+						a_s.padButtons = i;
+					}
+				}
+				EndCombo();
+			}
+			Hint("Which buttons the keys on the screen show. The game takes a PlayStation gamepad connected through Steam for an Xbox one: choose PlayStation then.");
+		}
+
 		// ---- the page (one setting per row)
 
 		void __stdcall RenderSettings()
@@ -120,20 +140,29 @@ namespace Menu
 			Checkbox(Id("From the inventory too").c_str(), &s.fromInventory);
 			Hint("Reading from the inventory closes it and the item is taken out in the world. Off: the inventory reads it the usual way.");
 			BeginDisabled(!s.fromInventory);
+			Checkbox(Id("Spell tomes").c_str(), &s.tomes);
+			Hint("An unknown spell tome is taken out and opened, light in the color of its school of magic comes out of it, then it floats and falls apart into sparks, and the spell is learned. Put it away before it floats to keep it. Off: the tome is gone at once, as in the game.");
+			BeginDisabled(!s.tomes);
+			Checkbox(Id("Back to the inventory after a spell tome").c_str(), &s.tomeToInventory);
+			Hint("The inventory opens again once the spell is learned. Off: you go on in the world.");
+			EndDisabled();
 			Checkbox(Id("Back to the inventory afterwards").c_str(), &s.backToInventory);
 			EndDisabled();
-			Checkbox(Id("Hide everything else on the screen").c_str(), &s.hideHud);
-			Hint("The HUD and other mods' widgets are gone while you read, only the key hints of this mod stay. When a quest starts or moves on, they are back until it was shown.");
+			Checkbox(Id("Hide the HUD while reading").c_str(), &s.hideHud);
+			Hint("The compass, the bars, the crosshair and other mods' widgets are gone while you read. Messages, quest updates, hints and subtitles are still shown.");
 			Checkbox(Id("Turn notes over for the next page").c_str(), &s.flipNotes);
 			Hint("The next page of a letter is on its other side: the hands turn it over.");
 
 			Heading("While reading");
+			Checkbox(Id("Always read in 1st person").c_str(), &s.firstPerson);
+			Hint("Started in 3rd person, the camera goes to your eyes while you read and back over the shoulder afterwards. The view key still changes it.");
 			Slider("Look around", s.lookAround, 0.0f, 1.5f, "%.2fx", "How far the camera goes with the mouse or the right stick. 0: it stays where it is.");
 			Checkbox(Id("Camera over the left shoulder").c_str(), &s.leftShoulder);
 			Hint("In 3rd person. The same as the sneak key while you read. It is remembered.");
 			Checkbox(Id("Show the keys on the screen").c_str(), &s.showHints);
 			Hint("With the key icons of the mod ImGui Icons, or of the interface mod that replaces them. Without it: plain keys.");
 			BeginDisabled(!s.showHints);
+			PadPicker(s);
 			Slider("Height of the keys", s.hintHeight, 0.05f, 0.98f, "%.2f", "0.5 is the middle of the screen, 0.98 the bottom.");
 			Slider("Size of the keys", s.hintSize, 0.5f, 2.0f, "%.2fx");
 			EndDisabled();
@@ -179,7 +208,7 @@ namespace Menu
 
 		void __stdcall RenderHints()
 		{
-			Hints::Seen();
+			EasyText::DrawElsewhere();
 			const float alpha = Hints::Alpha();
 			const auto  strip = Pages::Hints();
 			const auto  io = GetIO();

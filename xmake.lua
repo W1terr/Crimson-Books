@@ -6,7 +6,7 @@ includes("lib/commonlibsse-ng")
 
 -- set project constants
 set_project("CrimsonBooks")
-set_version("1.1.0")
+set_version("1.2.0")
 set_license("GPL-3.0")
 set_languages("c++23")
 set_warnings("allextra")
@@ -19,7 +19,7 @@ add_requires("microsoft-detours")
 
 -- define targets
 target("CrimsonBooks")
-    set_version("1.1.0")
+    set_version("1.2.0")
     add_rules("commonlibsse-ng.plugin", {
         name = "CrimsonBooks",
         author = "W1ter",

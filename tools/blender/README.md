@@ -9,6 +9,7 @@ cover. Move them, set keys, save, then write the mod's files:
 
 `NoteFlip` also writes `NoteUnflip`, the same movement backwards. `NoteNext` and `NoteNextBack` (another sheet of a long letter, read on its
 front or its back) are played backwards by the mod itself. `MapOut`, `MapRead` and `MapIn` are for the wide fishing maps, held in both hands.
+`TomeFloat` is the end of a spell tome: the hands let it go and it hangs in the air.
 
 **From the scripts:**
 

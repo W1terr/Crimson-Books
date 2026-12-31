@@ -4,6 +4,12 @@ namespace Keys
 {
 	namespace
 	{
+		// A PlayStation gamepad the game reads by itself (without Steam Input) has button masks of its own. As SKSE has them;
+		// triggers and sticks are the same.
+		constexpr std::array<std::pair<std::uint32_t, int>, 14> kPlayStationPad{ {
+			{ 0x0010, 266 }, { 0x0040, 267 }, { 0x0080, 268 }, { 0x0020, 269 }, { 0x0008, 270 }, { 0x100000, 271 }, { 0x0002, 272 },
+			{ 0x0004, 273 }, { 0x0400, 274 }, { 0x0800, 275 }, { 0x4000, 276 }, { 0x2000, 277 }, { 0x8000, 278 }, { 0x1000, 279 } } };
+
 		// XInput button mask (gamepad idCode) -> SKSE code
 		constexpr std::array<std::pair<std::uint32_t, int>, 16> kGamepad{ {
 			{ 0x0001, 266 }, { 0x0002, 267 }, { 0x0004, 268 }, { 0x0008, 269 }, { 0x0010, 270 }, { 0x0020, 271 },
@@ -19,6 +25,58 @@ namespace Keys
 			{ 0xD0, "Down" }, { 0xD1, "Page Down" }, { 0xD2, "Insert" }, { 0xD3, "Delete" },
 			{ 256, "Left Mouse" }, { 257, "Right Mouse" }, { 258, "Middle Mouse" }, { 259, "Mouse 4" }, { 260, "Mouse 5" },
 			{ 270, "Start" }, { 271, "Back" }, { 272, "LS" }, { 273, "RS" }, { 274, "LB" }, { 275, "RB" }, { 280, "LT" }, { 281, "RT" } } };
+
+		template <std::size_t N>
+		int Find(const std::array<std::pair<std::uint32_t, int>, N>& a_table, std::uint32_t a_id)
+		{
+			for (const auto& [mask, code] : a_table) {
+				if (mask == a_id) {
+					return code;
+				}
+			}
+			return kNone;
+		}
+
+		int PadCode(std::uint32_t a_id, bool a_playStation)
+		{
+			if (a_playStation && a_id != 0x0009 && a_id != 0x000A) {
+				return Find(kPlayStationPad, a_id);
+			}
+			return Find(kGamepad, a_id);
+		}
+
+		bool PlayStationMasks()
+		{
+			const auto controls = RE::ControlMap::GetSingleton();
+			return controls && controls->GetGamePadType() == RE::PC_GAMEPAD_TYPE::kOrbis;
+		}
+
+		// Does the control map have the PlayStation's masks too then, or the Xbox ones its file is written with? The menus' keys
+		// can't be changed by the player, so they tell: up on the D-pad is 0x1 or 0x10, down 0x2 or 0x40, accept 0x1000 or 0x4000.
+		bool PlayStationMap()
+		{
+			if (!PlayStationMasks()) {
+				return false;
+			}
+			const auto controls = RE::ControlMap::GetSingleton();
+			const auto events = RE::UserEvents::GetSingleton();
+			const auto menu = controls->controlMap[RE::ControlMap::InputContextID::kMenuMode];
+			if (!menu || !events) {
+				return true;
+			}
+			int votes = 0;
+			for (const auto& mapping : menu->deviceMappings[RE::INPUT_DEVICE::kGamepad]) {
+				const auto vote = [&](const RE::BSFixedString& a_event, std::uint32_t a_xbox, std::uint32_t a_playStation) {
+					if (mapping.eventID == a_event) {
+						votes += mapping.inputKey == a_playStation ? 1 : mapping.inputKey == a_xbox ? -1 : 0;
+					}
+				};
+				vote(events->up, 0x0001, 0x0010);
+				vote(events->down, 0x0002, 0x0040);
+				vote(events->accept, 0x1000, 0x4000);
+			}
+			return votes >= 0;
+		}
 	}
 
 	int Code(const RE::ButtonEvent* a_event) { return Code(a_event->GetDevice(), a_event->GetIDCode()); }
@@ -31,19 +89,31 @@ namespace Keys
 		case RE::INPUT_DEVICE::kMouse:
 			return id < RE::BSWin32MouseDevice::Key::kWheelUp ? kMouseBase + static_cast<int>(id) : kNone;
 		case RE::INPUT_DEVICE::kGamepad:
-			for (const auto& [mask, code] : kGamepad) {
-				if (mask == id) {
-					return code;
-				}
-			}
-			return kNone;
+			return PadCode(id, PlayStationMasks());
 		default:
 			return kNone;
 		}
 	}
 
-	std::string Name(int a_code)
+	int MappedCode(RE::INPUT_DEVICE a_device, std::uint32_t a_key)
 	{
+		return a_device == RE::INPUT_DEVICE::kGamepad ? PadCode(a_key, PlayStationMap()) : Code(a_device, a_key);
+	}
+
+	std::string PadText()
+	{
+		return !PlayStationMasks() ? "an Xbox one" : PlayStationMap() ? "a PlayStation one" : "a PlayStation one, the control map has Xbox buttons";
+	}
+
+	bool PlayStation(Pad a_wanted) { return a_wanted == Pad::kPlayStation || (a_wanted == Pad::kAuto && PlayStationMasks()); }
+
+	std::string Name(int a_code, bool a_playStation)
+	{
+		static constexpr std::array<std::string_view, 12> kPlayStationNames{ "Options", "Touchpad", "L3", "R3", "L1", "R1", "Cross", "Circle", "Square",
+			"Triangle", "L2", "R2" };
+		if (a_playStation && a_code >= 270 && a_code < 270 + static_cast<int>(kPlayStationNames.size())) {
+			return std::string(kPlayStationNames[static_cast<std::size_t>(a_code - 270)]);
+		}
 		if (a_code == kNone) {
 			return "None";
 		}

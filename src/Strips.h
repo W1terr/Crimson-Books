@@ -17,6 +17,7 @@ namespace Strips
 	{
 		std::vector<Key> keys;
 		std::string      text;
+		std::string      more;  // behind it: "(hold)"
 
 		bool operator==(const Hint&) const = default;
 	};

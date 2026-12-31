@@ -1,5 +1,7 @@
 #include "Camera.h"
+#include "EasyText.h"
 #include "Menu.h"
+#include "Overlays.h"
 #include "Reader.h"
 #include "Settings.h"
 #include "SmoothCam.h"
@@ -11,6 +13,8 @@ namespace
 		switch (a_msg->type) {
 		case SKSE::MessagingInterface::kPostLoad:
 			SmoothCam::Listen();
+			EasyText::Install();
+			Overlays::WatchMenuFramework();
 			break;
 		case SKSE::MessagingInterface::kPostPostLoad:
 			logs::info("Start: all plugins are loaded");
@@ -23,6 +27,7 @@ namespace
 		case SKSE::MessagingInterface::kDataLoaded:
 			logs::info("Start: the game's data is loaded");
 			Reader::OnDataLoaded();
+			EasyText::Register();
 			Menu::Register();
 			logs::info("Start: done");
 			break;
@@ -44,7 +49,7 @@ namespace
 
 SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* a_skse)
 {
-	SKSE::Init(a_skse, { .trampoline = true, .trampolineSize = 512 });
+	SKSE::Init(a_skse, { .trampoline = true, .trampolineSize = 1024 });
 	logs::info("Crimson Books {} loading, game {}", SKSE::PluginDeclaration::GetSingleton()->GetVersion().string(), REL::Module::get().version().string());
 	if (REL::Module::IsVR()) {
 		// (the hands are the player's own there, and the VR address library lacks functions the reading needs)
@@ -53,6 +58,8 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* a_skse)
 	}
 	Settings::Load();
 	Reader::InstallHooks();
+	Overlays::Install();
+	Overlays::WatchMenuFramework();
 
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 	return true;

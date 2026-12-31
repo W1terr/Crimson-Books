@@ -698,6 +698,13 @@ namespace AnimFiles
 				logs::warn("Animation {}.glb: {}; the maps of the lakes are held like letters", name, e.what());
 			}
 		}
+		// (without this one spell tomes are used the game's way)
+		try {
+			ReadClip(a_folder, "TomeFloat", Clips::tomeFloat, true);
+			++count;
+		} catch (const std::exception& e) {
+			logs::warn("Animation TomeFloat.glb: {}; spell tomes are used the game's way", e.what());
+		}
 		if (wrong.empty()) {
 			ready = true;
 		}

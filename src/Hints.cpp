@@ -16,7 +16,6 @@ namespace Hints
 
 		std::atomic<float>         alpha{ 0.0f };
 		std::atomic<std::uint64_t> told{ 0 };
-		std::atomic<int>           unseen{ -1 };  // frames (-1: nobody ever drew them)
 	}
 
 	void Set(const std::vector<Pages::Hint>& a_hints)
@@ -36,16 +35,6 @@ namespace Hints
 	}
 
 	void Hide() { alpha = 0.0f; }
-
-	void Watch()
-	{
-		if (unseen >= 0) {
-			unseen = 0;
-		}
-	}
-
-	bool Lost() { return unseen >= 0 && ++unseen > 60; }
-	void Seen() { unseen = 0; }
 
 	float Alpha() { return GetTickCount64() - told.load() < kStale ? alpha.load() : 0.0f; }
 }

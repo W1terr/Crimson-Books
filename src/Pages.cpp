@@ -1,5 +1,6 @@
 #include "Pages.h"
 
+#include "Dissolve.h"
 #include "Lang.h"
 #include "SystemFont.h"
 
@@ -19,6 +20,8 @@ namespace Pages
 		constexpr int kFreeAfter = 10;  // frames an old picture is still kept (a frame being drawn may have it)
 		constexpr int kPinned = 4;      // frames a page asked for isn't given up
 		constexpr int kNoPage = INT_MIN;
+		constexpr int kDissolving = -1000;  // ... and down from there: the pictures of a book that falls apart
+		constexpr int kDissolveSide = 2048;
 
 		struct Gpu
 		{
@@ -76,6 +79,7 @@ namespace Pages
 		const char*                       hintLanguage = nullptr;
 		float                             hintSize{ 0.0f };
 		int                               hintWidth{ 0 };
+		std::vector<std::string>          dissolving;
 		std::uint64_t                     frame{ 0 };
 		bool                              started{ false };
 		std::atomic<std::uint32_t>        current{ 0 };  // the open book's number
@@ -324,6 +328,51 @@ namespace Pages
 			shared.done.push_back(done);
 		}
 
+		void DrawDissolving(std::uint32_t a_number, int a_slot, int a_page, const std::string& a_picture, int a_cutout)
+		{
+			if (a_number != current) {
+				return;
+			}
+			Done done{ a_number, a_slot, a_page, {}, 0, 0 };
+			try {
+				const auto from = std::chrono::steady_clock::now();
+				const auto file = ReadGameFile(TexturePath(a_picture));
+				if (file.empty()) {
+					throw std::runtime_error("not found");
+				}
+				const auto image = Picture::Read(file, 1024);
+				done.width = std::min(image.width, kDissolveSide);
+				done.height = std::max(image.height * done.width / std::max(image.width, 1), 1);
+				Typeset::Canvas canvas;
+				canvas.Make(done.width, done.height, 0);
+				for (int y = 0; y < done.height; ++y) {
+					const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(done.height);
+					for (int x = 0; x < done.width; ++x) {
+						const auto  at = static_cast<std::size_t>(y) * static_cast<std::size_t>(done.width) + static_cast<std::size_t>(x);
+						const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(done.width);
+						std::uint32_t color;
+						if (done.width == image.width && done.height == image.height) {
+							color = image.pixels[at];
+						} else {
+							const auto mixed = image.At(u, v);
+							color = static_cast<std::uint32_t>(mixed[0] + 0.5f) | static_cast<std::uint32_t>(mixed[1] + 0.5f) << 8 | static_cast<std::uint32_t>(mixed[2] + 0.5f) << 16 |
+							        static_cast<std::uint32_t>(mixed[3] + 0.5f) << 24;
+						}
+						const bool hole = static_cast<int>(color >> 24) < a_cutout;
+						canvas.pixels[at] = (color & 0x00FFFFFF) | (hole ? 0u : static_cast<std::uint32_t>(Dissolve::At(u, v)) << 24);
+					}
+				}
+				done.gpu = Upload(canvas, true, image.srgb);
+				logs::debug("Pages: {} to fall apart, {}x{}, in {} ms", a_picture, done.width, done.height,
+					std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count());
+			} catch (const std::exception& error) {
+				logs::warn("Pages: {} can't be read ({}): what it is on goes all at once", a_picture, error.what());
+				return;
+			}
+			std::scoped_lock guard(shared.lock);
+			shared.done.push_back(done);
+		}
+
 		// ---- the hints
 
 		// The icons other mods' key prompts use too: the mod ImGui Icons, or whatever interface mod replaces its files. Each is
@@ -417,6 +466,35 @@ namespace Pages
 			a_slot.ready = false;
 			a_slot.page = kNoPage;
 		}
+
+		// the slot that has this, or a free one that is told to get it (a_draw: on the worker, for this slot)
+		RE::NiSourceTexture* Get(int a_page, const std::function<void(int)>& a_draw)
+		{
+			Slot* oldest = nullptr;
+			for (auto& slot : slots) {
+				if (slot.page == a_page) {
+					slot.used = frame;
+					return slot.ready ? Texture(slot) : nullptr;
+				}
+				if (slot.page == kNoPage || slot.used + kPinned < frame) {
+					if (!oldest || (slot.page == kNoPage && oldest->page != kNoPage) || (slot.page == kNoPage) == (oldest->page == kNoPage) && slot.used < oldest->used) {
+						oldest = &slot;
+					}
+				}
+			}
+			if (!oldest) {
+				return nullptr;
+			}
+			const int index = static_cast<int>(oldest - slots.data());
+			if (!Hold(*oldest, index)) {
+				return nullptr;
+			}
+			Empty(*oldest);
+			oldest->page = a_page;
+			oldest->used = frame;
+			Push([a_draw, index] { a_draw(index); });
+			return nullptr;
+		}
 	}
 
 	void Install()
@@ -486,6 +564,7 @@ namespace Pages
 		for (auto& slot : slots) {
 			Empty(slot);
 		}
+		dissolving.clear();
 		Push([] { laid.reset(); });
 	}
 
@@ -499,30 +578,19 @@ namespace Pages
 			return nullptr;
 		}
 		const int page = a_page < 0 || a_page >= laidCount ? -1 : a_page;
-		Slot*     oldest = nullptr;
-		for (auto& slot : slots) {
-			if (slot.page == page) {
-				slot.used = frame;
-				return slot.ready ? Texture(slot) : nullptr;
-			}
-			if (slot.page == kNoPage || slot.used + kPinned < frame) {
-				if (!oldest || (slot.page == kNoPage && oldest->page != kNoPage) || (slot.page == kNoPage) == (oldest->page == kNoPage) && slot.used < oldest->used) {
-					oldest = &slot;
-				}
-			}
+		return Get(page, [number = current.load(), page](int a_slot) { DrawPage(number, a_slot, page); });
+	}
+
+	RE::NiSourceTexture* Dissolving(const std::string& a_picture, int a_cutout)
+	{
+		std::scoped_lock ours(slotLock);
+		const auto name = std::format("{}|{}", TexturePath(a_picture), a_cutout);
+		const auto known = std::ranges::find(dissolving, name);
+		const int  page = kDissolving - static_cast<int>(known - dissolving.begin());
+		if (known == dissolving.end()) {
+			dissolving.push_back(name);
 		}
-		if (!oldest) {
-			return nullptr;
-		}
-		const int index = static_cast<int>(oldest - slots.data());
-		if (!Hold(*oldest, index)) {
-			return nullptr;
-		}
-		Empty(*oldest);
-		oldest->page = page;
-		oldest->used = frame;
-		Push([number = current.load(), index, page] { DrawPage(number, index, page); });
-		return nullptr;
+		return Get(page, [number = current.load(), page, a_picture, a_cutout](int a_slot) { DrawDissolving(number, a_slot, page, a_picture, a_cutout); });
 	}
 
 	void SetHints(const std::vector<Hint>& a_hints, float a_size, int a_width)

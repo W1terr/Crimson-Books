@@ -110,6 +110,22 @@ namespace ReadEvent
 		return result;
 	}
 
+	bool Scripted(const RE::TESObjectREFR& a_ref)
+	{
+		if (a_ref.extraList.HasType<RE::ExtraAliasInstanceArray>()) {
+			return true;
+		}
+		const auto vm = RE::BSScript::Internal::VirtualMachine::GetSingleton();
+		const auto policy = vm ? vm->GetObjectHandlePolicy() : nullptr;
+		if (!policy) {
+			return true;
+		}
+		const auto               handle = policy->GetHandleForObject(static_cast<RE::VMTypeID>(a_ref.GetFormType()), &a_ref);
+		const RE::BSSpinLockGuard guard(vm->attachedScriptsLock);
+		const auto               it = vm->attachedScripts.find(handle);
+		return it != vm->attachedScripts.end() && !it->second.empty();
+	}
+
 	void Tell(const Listeners& a_listeners)
 	{
 		const auto vm = RE::SkyrimVM::GetSingleton();
