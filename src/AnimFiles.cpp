@@ -705,6 +705,16 @@ namespace AnimFiles
 		} catch (const std::exception& e) {
 			logs::warn("Animation TomeFloat.glb: {}; spell tomes are used the game's way", e.what());
 		}
+		// (without these there is no light for what they are for)
+		for (const auto& [name, clip, isBook] : { std::tuple{ "BookLight", &Clips::bookLight, true }, std::tuple{ "NoteLight", &Clips::noteLight, false },
+				 std::tuple{ "NoteLightBack", &Clips::noteLightBack, false }, std::tuple{ "MapLight", &Clips::mapLight, false } }) {
+			try {
+				ReadClip(a_folder, name, *clip, isBook);
+				++count;
+			} catch (const std::exception& e) {
+				logs::warn("Animation {}.glb: {}; no light spell for that", name, e.what());
+			}
+		}
 		if (wrong.empty()) {
 			ready = true;
 		}

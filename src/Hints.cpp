@@ -24,7 +24,7 @@ namespace Hints
 		const auto width = static_cast<float>(size.width);
 		const auto height = static_cast<float>(size.height);
 		if (width > 0.0f && height > 0.0f) {
-			Pages::SetHints(a_hints, std::round(height * kLetters * Settings::Copy().hintSize), static_cast<int>(width * kWidest));
+			Pages::SetHints(a_hints, std::round(height * kLetters * Settings::One(&Settings::Values::hintSize)), static_cast<int>(width * kWidest));
 		}
 	}
 

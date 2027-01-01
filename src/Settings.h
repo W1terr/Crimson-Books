@@ -32,6 +32,8 @@ namespace Settings
 		// how fast the hands take things out, open them and put them away (1 = normal)
 		float animationSpeed{ 1.0f };
 		bool  flipNotes{ true };
+		bool  lightSpell{ true };  // a light spell you know lights the page (a key while reading)
+		float lightPower{ 1.0f };
 		bool  putBack{ false };  // read where it lay: back to that place afterwards (else the hands let it fall)
 
 		// the control hints on the screen while reading
@@ -43,6 +45,13 @@ namespace Settings
 		// attacked while reading
 		bool dropWhenHit{ true };
 		bool readyWeapons{ true };
+
+		// other mods
+		bool spellTutor{ true };  // tomes are studied in the hands by its rules (else it does that its own way)
+		bool spellLearning{ true };  // ... by those of Immersive Spell Learning
+		bool convenientReading{ true };  // the pages' text in the font size and ink of Convenient Reading UI
+		bool scholarsHabit{ true };  // A Scholar's Habit counts what is read in the hands
+		bool scholarsGlint{ true };  // ... and the page shines when it gives its bonus
 
 		std::string language{ "auto" };  // Lang ids, "auto" = the game's
 
@@ -56,5 +65,14 @@ namespace Settings
 	Values&               Get();   // lock first when changing
 	std::mutex&           Lock();
 	Values                Copy();
+
+	// one of them (asked every frame: no copy of them all)
+	template <class T>
+	T One(T Values::*a_field)
+	{
+		std::scoped_lock guard(Lock());
+		return Get().*a_field;
+	}
+
 	std::filesystem::path Path();
 }

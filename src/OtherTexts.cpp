@@ -92,9 +92,16 @@ namespace OtherTexts
 		};
 	}
 
+	bool There()
+	{
+		return std::ranges::any_of(kWriters, [](const Writer& a_writer) { return GetModuleHandleW(a_writer.dll) != nullptr; });
+	}
+
+	bool Works() { return invoke && Hooked(kSetBookText.address()); }
+
 	void Install()
 	{
-		if (std::ranges::any_of(kWriters, [](const Writer& a_writer) { return GetModuleHandleW(a_writer.dll) != nullptr; })) {
+		if (There()) {
 			Hook::Attach(invoke, &InvokeDetour, kInvokeNoReturn, "the texts of other mods' books");
 		}
 	}

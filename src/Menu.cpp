@@ -10,6 +10,7 @@
 #include "Menu.h"
 
 #include "AnimFiles.h"
+#include "Compatibility.h"
 #include "EasyText.h"
 #include "Hints.h"
 #include "Keys.h"
@@ -26,9 +27,12 @@ namespace Menu
 
 		constexpr auto  kSection = "Crimson Books";
 		constexpr auto  kPage = "Settings";
+		constexpr auto  kModsPage = "Compatibility";
 		constexpr float kWidth = 240.0f;
 
-		std::string pageShown;  // the page's name in the sidebar now (it follows the language)
+		// the pages' names in the sidebar now (they follow the language)
+		std::string pageShown;
+		std::string modsPageShown;
 
 		// translated label with a fixed ImGui id (it must not change with the language)
 		std::string Id(const char* a_english)
@@ -61,15 +65,18 @@ namespace Menu
 
 		// ---- the language
 
-		void RenamePage()
+		void RenamePages()
 		{
 			// SKSE Menu Framework 3.8 renames sidebar entries (not in the API header)
 			using RenameSection = bool (*)(const char* a_path, const char* a_newName);
 			static const auto rename = SKSEMenuFramework::Model::Internal::GetFunction<RenameSection>("RenameSection");
-			const std::string wanted = T(kPage);
-			if (rename && wanted != pageShown && rename(std::format("{}/{}", kSection, pageShown).c_str(), wanted.c_str())) {
-				pageShown = wanted;
-			}
+			const auto give = [](std::string& a_shown, const std::string& a_wanted) {
+				if (rename && a_wanted != a_shown && rename(std::format("{}/{}", kSection, a_shown).c_str(), a_wanted.c_str())) {
+					a_shown = a_wanted;
+				}
+			};
+			give(pageShown, T(kPage));
+			give(modsPageShown, T(kModsPage));
 		}
 
 		void LanguagePicker(Settings::Values& a_s)
@@ -89,7 +96,7 @@ namespace Menu
 			}
 			if (a_s.language != before) {
 				Lang::Set(a_s.language);
-				RenamePage();
+				RenamePages();
 			}
 			// without the right glyphs the framework draws "?" for every letter, so this is also shown in English
 			if (const auto glyphs = Lang::Current().glyphs) {
@@ -152,6 +159,11 @@ namespace Menu
 			Hint("The compass, the bars, the crosshair and other mods' widgets are gone while you read. Messages, quest updates, hints and subtitles are still shown.");
 			Checkbox(Id("Turn notes over for the next page").c_str(), &s.flipNotes);
 			Hint("The next page of a letter is on its other side: the hands turn it over.");
+			Checkbox(Id("Light the page with a light spell").c_str(), &s.lightSpell);
+			Hint("If you know Candlelight, Magelight or another light spell, a key (the shout key) lights what you read: your hand passes over the page and a small light stays there. The same key puts it out. It costs no magicka.");
+			BeginDisabled(!s.lightSpell);
+			Slider("Brightness of the light", s.lightPower, 0.2f, 2.0f, "%.2fx");
+			EndDisabled();
 
 			Heading("While reading");
 			Checkbox(Id("Always read in 1st person").c_str(), &s.firstPerson);
@@ -211,6 +223,98 @@ namespace Menu
 			}
 		}
 
+		// ---- the other mods' page
+
+		void StateText(Compatibility::State a_state)
+		{
+			using State = Compatibility::State;
+			const auto show = [](ImU32 a_color, const char* a_text) {
+				PushStyleColor(ImGuiCol_Text, a_color);
+				TextUnformatted(a_text);
+				PopStyleColor();
+			};
+			// (colors: alpha, blue, green, red)
+			switch (a_state) {
+			case State::kWorking:
+				show(0xFF6CCB5Fu, T("Working"));
+				break;
+			case State::kWaiting:
+				show(0xFFD0D0D0u, T("Waiting"));
+				break;
+			case State::kOff:
+				show(0xFFA0A0A0u, T("Off"));
+				break;
+			case State::kProblem:
+				show(0xFF5A5AF0u, T("Not working"));
+				break;
+			default:
+				show(0xFF808080u, T("Not installed"));
+				break;
+			}
+		}
+
+		void __stdcall RenderMods()
+		{
+			std::scoped_lock guard(Settings::Lock());
+			auto&            s = Settings::Get();
+			const auto       mods = Compatibility::Mods();
+
+			TextWrapped("%s", T("Mods with a patch built into Crimson Books. The patches switch on by themselves."));
+
+			Heading("Installed");
+			bool any = false;
+			for (const auto& mod : mods) {
+				if (mod.state == Compatibility::State::kMissing) {
+					continue;
+				}
+				any = true;
+				Spacing();
+				TextUnformatted(mod.name);
+				SameLine();
+				StateText(mod.state);
+				TextWrapped("%s", T(mod.what));
+				if (mod.note) {
+					TextWrapped("%s", T(mod.note));
+				}
+				switch (mod.switches) {
+				case Compatibility::Switches::kSpellTutor:
+					Checkbox(Id("Study spell tomes in your hands").c_str(), &s.spellTutor);
+					Hint("Off: Spell Tutor reads the tomes its own way, with its black screen.");
+					break;
+				case Compatibility::Switches::kSpellLearning:
+					Checkbox(Id("Study its spell tomes in your hands").c_str(), &s.spellLearning);
+					Hint("Off: its own animation and black screen are used, and the tomes stay in your inventory.");
+					break;
+				case Compatibility::Switches::kScholarsHabit:
+					Checkbox(Id("Count the books in your hands").c_str(), &s.scholarsHabit);
+					Hint("Its own rules decide: sit down, read long enough, and each book gives its bonus only as often as you chose in its installer.");
+					BeginDisabled(!s.scholarsHabit);
+					Checkbox(Id("Golden shimmer on the page").c_str(), &s.scholarsGlint);
+					EndDisabled();
+					Hint("The page shines once, with a quiet sound, when the book gives its bonus.");
+					break;
+				case Compatibility::Switches::kConvenientReading:
+					Checkbox(Id("Use its font size and ink color").c_str(), &s.convenientReading);
+					Hint("The sizes are in Convenient Reading.ini. A change shows the next time you open a book.");
+					break;
+				default:
+					break;
+				}
+			}
+			if (!any) {
+				TextDisabled("%s", T("None of them."));
+			}
+
+			if (std::ranges::any_of(mods, [](const auto& a_mod) { return a_mod.state == Compatibility::State::kMissing; })) {
+				Heading("Not installed");
+				for (const auto& mod : mods) {
+					if (mod.state == Compatibility::State::kMissing) {
+						TextDisabled("%s", mod.name);
+					}
+				}
+			}
+		}
+
 		// ---- the control hints on the screen (nothing but the finished strip is drawn here)
 
 		void __stdcall RenderHints()
@@ -224,7 +328,7 @@ namespace Menu
 				return;
 			}
 			const float x = std::round((io->DisplaySize.x - static_cast<float>(strip.width)) * 0.5f);
-			const float y = std::round(io->DisplaySize.y * Settings::Copy().hintHeight - static_cast<float>(strip.height) * 0.5f);
+			const float y = std::round(io->DisplaySize.y * Settings::One(&Settings::Values::hintHeight) - static_cast<float>(strip.height) * 0.5f);
 			const auto  color = 0x00FFFFFFu | static_cast<ImU32>(alpha * 235.0f) << 24;
 			ImDrawListManager::AddImage(list, reinterpret_cast<ImTextureID>(strip.view), ImVec2(x, y),
 				ImVec2(x + static_cast<float>(strip.width), y + static_cast<float>(strip.height)), ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), color);
@@ -240,7 +344,7 @@ namespace Menu
 
 	void Register()
 	{
-		Lang::Set(Settings::Copy().language);  // the key hints need it too
+		Lang::Set(Settings::One(&Settings::Values::language));  // the key hints need it too
 		if (!SKSEMenuFramework::IsInstalled() || !GetMenuFrameworkModule()) {
 			logs::info("SKSE Menu Framework is not installed: no menu (defaults are used, {} still works)", Settings::Path().filename().string());
 			return;
@@ -248,8 +352,10 @@ namespace Menu
 		SKSEMenuFramework::SetSection(kSection);
 		pageShown = T(kPage);
 		SKSEMenuFramework::AddSectionItem(pageShown.c_str(), RenderSettings);
+		modsPageShown = T(kModsPage);
+		SKSEMenuFramework::AddSectionItem(modsPageShown.c_str(), RenderMods);
 		SKSEMenuFramework::AddHudElement(RenderHints);
 		SKSEMenuFramework::AddEvent(OnFrameworkEvent, 0.0f);
-		logs::info("SKSE Menu Framework {} found, page added", SKSEMenuFramework::GetMenuFrameworkVersion());
+		logs::info("SKSE Menu Framework {} found, pages added", SKSEMenuFramework::GetMenuFrameworkVersion());
 	}
 }

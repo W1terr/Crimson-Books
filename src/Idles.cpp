@@ -15,10 +15,12 @@ namespace Idles
 		{
 			NiPointer<NiAVObject> model;
 			bool                  hidden{ false };
+			bool                  over{ false };  // its idle was stopped for the reading: it isn't shown again
 		};
 		std::vector<Prop>                    props;
 		NiPointer<NiAVObject>                skeleton;  // the player's, and its bones for props
 		std::array<NiPointer<RE::NiNode>, 4> holders;
+		std::array<NiPointer<RE::NiNode>, 2> hands;
 
 		bool StartsWith(std::string_view a_text, std::string_view a_start)
 		{
@@ -75,9 +77,22 @@ namespace Idles
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
-		// The cups, brooms and instruments of idles hang on these bones: hidden while the hands have something to read. (Not from the
-		// game's own list of them: CommonLib's AnimationObjects doesn't fit 1.6.1170, reading it crashed.)
-		void HideProps()
+		void HideProp(const NiPointer<NiAVObject>& a_model, bool a_over)
+		{
+			const auto known = std::ranges::find(props, a_model, &Prop::model);
+			if (known == props.end()) {
+				logs::debug("An idle's '{}' hidden while reading", a_model->name.c_str() ? a_model->name.c_str() : "");
+				props.push_back({ a_model, a_model->GetAppCulled(), a_over });
+			} else if (!a_model->GetAppCulled()) {
+				known->hidden = false;  // (the idle shows it by now)
+			}
+			a_model->SetAppCulled(true);
+		}
+
+		// The cups, brooms and instruments of idles hang on these bones, food and what Animated Interactions picks up (a second copy
+		// of the book) right on the hands: hidden while the hands have something to read. (Not from the game's own list of them:
+		// CommonLib's AnimationObjects doesn't fit 1.6.1170, reading it crashed.)
+		void HideProps(bool a_standing)
 		{
 			const auto player = RE::PlayerCharacter::GetSingleton();
 			const auto root = player ? player->Get3D(false) : nullptr;
@@ -86,28 +101,36 @@ namespace Idles
 			}
 			if (root != skeleton.get()) {
 				skeleton.reset(root);
+				const auto node = [&](const char* a_name) {
+					const auto found = root->GetObjectByName(a_name);
+					return found ? found->AsNode() : nullptr;
+				};
 				constexpr std::array kNames{ "AnimObjectA", "AnimObjectB", "AnimObjectL", "AnimObjectR" };
 				for (std::size_t i = 0; i < holders.size(); ++i) {
-					const auto found = root->GetObjectByName(kNames[i]);
-					holders[i].reset(found ? found->AsNode() : nullptr);
+					holders[i].reset(node(kNames[i]));
 				}
+				hands[0].reset(node("NPC L Hand [LHnd]"));
+				hands[1].reset(node("NPC R Hand [RHnd]"));
 			}
 			for (const auto& holder : holders) {
 				if (!holder) {
 					continue;
 				}
 				for (const auto& model : holder->GetChildren()) {
-					if (!model) {
-						continue;
+					if (model) {
+						HideProp(model, false);
 					}
-					const auto known = std::ranges::find(props, model, &Prop::model);
-					if (known == props.end()) {
-						logs::debug("An idle's '{}' hidden while reading", model->name.c_str() ? model->name.c_str() : "");
-						props.push_back({ model, model->GetAppCulled() });
-					} else if (!model->GetAppCulled()) {
-						known->hidden = false;  // (the idle shows it by now)
+				}
+			}
+			for (const auto& hand : hands) {
+				if (!hand) {
+					continue;
+				}
+				for (const auto& model : hand->GetChildren()) {
+					// (a loaded model, not a bone)
+					if (model && model->AsFadeNode() && model->name.c_str() && StartsWith(model->name.c_str(), "AnimObject")) {
+						HideProp(model, a_standing);
 					}
-					model->SetAppCulled(true);
 				}
 			}
 		}
@@ -115,10 +138,11 @@ namespace Idles
 		void ShowProps()
 		{
 			for (const auto& prop : props) {
-				prop.model->SetAppCulled(prop.hidden);
+				prop.model->SetAppCulled(prop.hidden || prop.over);
 			}
 			props.clear();
 			holders = {};
+			hands = {};
 			skeleton.reset();
 		}
 	}
@@ -136,7 +160,7 @@ namespace Idles
 	{
 		blocking = a_reading && a_standing;
 		if (a_reading) {
-			HideProps();
+			HideProps(a_standing);
 		} else if (skeleton) {
 			ShowProps();
 		}

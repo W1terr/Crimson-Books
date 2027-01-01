@@ -8,6 +8,9 @@ namespace SmoothCam
 	void Listen();   // SKSE kPostLoad: wait for SmoothCam's interface
 	void Request();  // SKSE kPostPostLoad: ask for it
 
+	bool There();  // installed; any thread
+	bool Works();  // ... and it gave us its interface
+
 	// its crosshair (hidden while holding); a_camera: also the camera (SmoothCam leaves it alone until GiveBack). Asking
 	// again for what we have does nothing.
 	void Take(bool a_camera);

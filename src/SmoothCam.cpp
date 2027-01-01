@@ -60,6 +60,9 @@ namespace SmoothCam
 		[[maybe_unused]] const bool listening = SmoothCamAPI::RequestInterface(SKSE::GetMessagingInterface(), SmoothCamAPI::InterfaceVersion::V3);
 	}
 
+	bool There() { return GetModuleHandleW(L"SmoothCam.dll") != nullptr; }
+	bool Works() { return api != nullptr; }
+
 	void Take(bool a_camera)
 	{
 		if (!api) {

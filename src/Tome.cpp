@@ -4,13 +4,14 @@
 #include "MathUtil.h"
 #include "Mesh.h"
 #include "Pages.h"
+#include "Shine.h"
 
 #include <numeric>
 #include <random>
 
 namespace Tome
 {
-	using namespace MathUtil;
+	using namespace Shine;
 
 	namespace
 	{
@@ -33,6 +34,10 @@ namespace Tome
 			{ "Illusion", "Illusion", { 0.12f, 0.55f, 1.0f }, { 0.02f, 0.2f, 0.85f }, { 0.62f, 0.86f, 1.0f }, "MAGIllusionDrawSheatheLPMSD" },
 			{ "Restoration", "Restoration", { 1.0f, 0.74f, 0.22f }, { 0.95f, 0.42f, 0.04f }, { 1.0f, 0.93f, 0.66f }, "MAGRestorationDrawSheatheLPMSD" },
 		};
+
+		// a tome that is lost without the spell being learned
+		const School kAshes{ "ashes", "Destruction", { 0.42f, 0.36f, 0.31f }, { 0.16f, 0.13f, 0.11f }, { 0.75f, 0.5f, 0.3f }, "" };
+		constexpr float kAshesGlimmer = 0.35f;  // (the cover, against what it shines like otherwise)
 
 		constexpr const char* kModel = "CrimsonBooks\\Tome.nif";
 
@@ -101,13 +106,6 @@ namespace Tome
 			float                         shoneMuch{ 1.0f };
 		};
 
-		struct EffectShape
-		{
-			RE::NiAVObject*             shape{ nullptr };
-			RE::BSEffectShaderMaterial* material{ nullptr };
-			std::vector<RE::NiAVObject*> bones;
-		};
-
 		struct Ray
 		{
 			float y{ 0.0f };      // where it comes out of the gutter: -0.5..0.5 of its length
@@ -132,6 +130,7 @@ namespace Tome
 		{
 			bool                          on{ false };
 			bool                          let{ false };
+			bool                          spoiled{ false };
 			int                           school{ 0 };
 			RE::NiPointer<RE::NiAVObject> model;
 			std::vector<Part>             parts;
@@ -150,8 +149,7 @@ namespace Tome
 			std::size_t                   nextSpot{ 0 };
 			std::size_t                   nextMote{ 0 };
 			float                         moteIn{ 0.0f };
-			RE::NiPointer<RE::NiPointLight> light;
-			bool                          lit{ false };
+			Lamp                          lamp;
 			RE::BSSoundHandle             sound;
 			bool                          sounding{ false };
 			float                         glowTo{ 0.0f };
@@ -175,12 +173,7 @@ namespace Tome
 
 		NiPoint3 Apply(const NiTransform& a_by, const NiPoint3& a_point) { return a_by.translate + a_by.rotate * (a_point * a_by.scale); }
 
-		Color Mix(const Color& a_from, const Color& a_to, float a_t)
-		{
-			return { std::lerp(a_from.red, a_to.red, a_t), std::lerp(a_from.green, a_to.green, a_t), std::lerp(a_from.blue, a_to.blue, a_t) };
-		}
-
-		const School& Look() { return kSchools[show.school]; }
+		const School& Look() { return show.spoiled ? kAshes : kSchools[show.school]; }
 
 		// 0 the deep color, 1 the light's, 2 the hot one
 		Color Shade(float a_which) { return a_which < 1.0f ? Mix(Look().deep, Look().light, a_which) : Mix(Look().light, Look().hot, a_which - 1.0f); }
@@ -272,7 +265,9 @@ namespace Tome
 		bool Pose(const RE::BSGeometry* a_geometry, Posed& a_out)
 		{
 			using VF = RE::BSGraphics::Vertex;
-			a_out = {};
+			a_out.at.clear();
+			a_out.uv.clear();
+			a_out.corners.clear();
 			const auto skin = a_geometry->GetGeometryRuntimeData().skinInstance.get();
 			const auto partition = skin ? skin->skinPartition.get() : nullptr;
 			if (!partition || !skin->skinData || !skin->bones || partition->numPartitions == 0 || partition->partitions.size() != partition->numPartitions) {
@@ -290,7 +285,8 @@ namespace Tome
 			const auto               skinning = desc.GetAttributeOffset(VF::VA_SKINNING);
 			const auto               texture = desc.GetAttributeOffset(VF::VA_TEXCOORD0);
 			const auto               count = skin->skinData->GetBoneCount();
-			std::vector<NiTransform> bones(count);
+			static std::vector<NiTransform> bones;
+			bones.assign(count, {});
 			for (std::uint32_t i = 0; i < count; ++i) {
 				if (skin->bones[i]) {
 					bones[i] = Combine(skin->bones[i]->world, skin->skinData->GetBoneDataSkinToBone(i));
@@ -474,8 +470,8 @@ namespace Tome
 			}
 			const auto& model = show.model->world;
 			const auto  place = [&](const NiPoint3& a_world, const NiPoint3& a_out, float a_when) {
-                const auto back = model.rotate.Transpose();
-                show.spots.push_back({ back * (a_world - model.translate) / std::max(model.scale, 0.01f), back * a_out, a_when });
+				const auto back = model.rotate.Transpose();
+				show.spots.push_back({ back * (a_world - model.translate) / std::max(model.scale, 0.01f), back * a_out, a_when });
 			};
 			if (std::accumulate(sizes.begin(), sizes.end(), 0.0f) > 1.0f) {
 				std::discrete_distribution<std::size_t> pick(sizes.begin(), sizes.end());
@@ -505,51 +501,14 @@ namespace Tome
 
 		// ---- the light's own shapes
 
-		RE::BSEffectShaderProperty* EffectOf(RE::NiAVObject* a_object)
-		{
-			const auto geometry = a_object ? a_object->AsGeometry() : nullptr;
-			const auto property = geometry ? geometry->GetGeometryRuntimeData().shaderProperty.get() : nullptr;
-			return property ? netimmerse_cast<RE::BSEffectShaderProperty*>(property) : nullptr;
-		}
-
 		bool TakeEffect(EffectShape& a_out, const std::string& a_name, int a_bones)
 		{
-			const RE::BSFixedString name(a_name);
-			a_out = {};
-			a_out.shape = show.effects->GetObjectByName(name);
-			const auto mine = EffectOf(a_out.shape);
-			const auto theirs = EffectOf(original->GetObjectByName(name));
-			// (drawn shapes must never share a shader property: the renderer keeps its passes in it and loops)
-			if (!mine || !mine->material || !theirs || mine == theirs) {
-				return false;
-			}
-			// (the renderer reads how much is shown from it, without asking whether there is one; a copy's is still the original's)
-			mine->fadeNode = show.effects->AsFadeNode();
-			if (!mine->fadeNode) {
-				return false;
-			}
-			mine->SetMaterial(theirs->material, true);
-			a_out.material = static_cast<RE::BSEffectShaderMaterial*>(mine->material);
-			for (int i = 0; i < a_bones; ++i) {
-				const auto bone = show.effects->GetObjectByName(RE::BSFixedString(std::format("{}_{:02}", a_name, i)));
-				if (!bone) {
-					return false;
-				}
-				a_out.bones.push_back(bone);
-			}
-			return a_out.material != theirs->material;
+			return Shine::TakeEffect(show.effects.get(), original.get(), a_out, a_name, a_bones);
 		}
 
 		bool TakeEffects()
 		{
-			if (!original) {
-				if (RE::BSModelDB::Demand(kModel, original, RE::BSModelDB::DBTraits::ArgsType{}) != RE::BSResource::ErrorCode::kNone || !original) {
-					original.reset();
-					return false;
-				}
-			}
-			const auto copy = original->Clone();
-			show.effects.reset(copy ? netimmerse_cast<RE::NiNode*>(copy) : nullptr);
+			show.effects = CopyOf(kModel, original);
 			if (!show.effects) {
 				return false;
 			}
@@ -570,33 +529,6 @@ namespace Tome
 			return good && TakeEffect(show.halos, "Glow", kHalos) && TakeEffect(show.runes, "Runes", lines) && TakeEffect(show.seam, "Seam", lines);
 		}
 
-		void Paint(EffectShape& a_shape, const Color& a_color, float a_much)
-		{
-			const bool any = a_much > 0.004f;
-			a_shape.shape->SetAppCulled(!any);
-			if (any) {
-				a_shape.material->baseColor = { a_color.red, a_color.green, a_color.blue, 1.0f };
-				a_shape.material->baseColorScale = a_much;
-			}
-		}
-
-		// a quad: its middle (a ray's foot), its sides with their lengths
-		void Place(RE::NiAVObject* a_bone, const NiPoint3& a_at, const NiPoint3& a_x, const NiPoint3& a_y)
-		{
-			a_bone->local.translate = a_at;
-			a_bone->local.rotate = FromColumns(a_x, a_y, Normalized(a_x.Cross(a_y)));
-			a_bone->local.scale = 1.0f;
-		}
-
-		// the texture runs over the shape
-		void Slide(EffectShape& a_shape, float a_u, float a_v)
-		{
-			const RE::NiPoint2 to{ a_u - std::floor(a_u), a_v - std::floor(a_v) };
-			for (auto& offset : a_shape.material->texCoordOffset) {
-				offset = to;
-			}
-		}
-
 		// a sheet of light on both pages, a little above the paper
 		void Lay(EffectShape& a_shape, float a_above)
 		{
@@ -609,8 +541,6 @@ namespace Tome
 				}
 			}
 		}
-
-		void Nothing(RE::NiAVObject* a_bone, const NiPoint3& a_at) { Place(a_bone, a_at, {}, {}); }
 
 		// ---- the specks
 
@@ -727,7 +657,7 @@ namespace Tome
 			const float breath = 1.0f + 0.08f * std::sin(show.time * 2.3f) + 0.05f * std::sin(show.time * 5.1f + 1.0f);
 			const float whole = Smooth(show.gone / 0.35f);
 			for (auto& part : show.parts) {
-				const float much = std::max(part.page ? show.glow * kPagesShine * breath : 0.0f, whole * kCoverShines);
+				const float much = std::max(part.page ? show.glow * kPagesShine * breath : 0.0f, whole * kCoverShines * (show.spoiled ? kAshesGlimmer : 1.0f));
 				const float share = Clamp01(much / 0.3f);
 				const auto  color = part.page ? Shade(1.2f) : Look().light;
 				*part.shine = Mix({ part.shone.red * part.shoneMuch, part.shone.green * part.shoneMuch, part.shone.blue * part.shoneMuch },
@@ -744,12 +674,7 @@ namespace Tome
 
 		void PoseEffects(RE::NiNode* a_stand, float a_delta)
 		{
-			if (show.effects->parent != a_stand) {
-				if (show.effects->parent) {
-					show.effects->parent->DetachChild(show.effects.get());
-				}
-				a_stand->AttachChild(show.effects.get(), true);
-			}
+			Hang(show.effects.get(), a_stand);
 			const auto     camera = RE::Main::WorldRootCamera();
 			const NiPoint3 eye = camera ? camera->world.translate : show.middle + NiPoint3{ 0.0f, -100.0f, 50.0f };
 			const NiPoint3 right = camera ? Column(camera->world.rotate, 2) : NiPoint3{ 1.0f, 0.0f, 0.0f };
@@ -856,104 +781,19 @@ namespace Tome
 			halo(2, foot - gutter * 0.22f, (24.0f + 10.0f * flash) * size);
 			Paint(show.halos, Shade(0.9f), haze * (0.2f * shine + 0.24f * flash));
 
-			show.effects->local = {};
-			show.effects->SetAppCulled(false);
-			if (const auto fade = show.effects->AsFadeNode()) {
-				fade->GetRuntimeData().currentFade = 1.0f;
-			}
-			RE::NiUpdateData update{};
-			show.effects->Update(update);
-			show.effects->worldBound = { at, 150.0f };
-			RE::BSVisit::TraverseScenegraphGeometries(show.effects.get(), [&](RE::BSGeometry* a_geometry) {
-				a_geometry->worldBound = { at, 150.0f };
-				return RE::BSVisit::BSVisitControl::kContinue;
-			});
-		}
-
-		RE::ShadowSceneNode* Lights()
-		{
-			return RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0];
-		}
-
-		void Unlight()
-		{
-			if (show.light && std::exchange(show.lit, false)) {
-				if (const auto lights = Lights()) {
-					lights->RemoveLight(show.light.get());
-				}
-			}
-			if (show.light && show.light->parent) {
-				show.light->parent->DetachChild(show.light.get());
-			}
-			show.light.reset();
+			Reveal(show.effects.get(), at, 150.0f);
 		}
 
 		void UpdateLight(RE::NiNode* a_stand)
 		{
 			const float flicker = 1.0f + 0.06f * std::sin(show.time * 6.7f) + 0.05f * std::sin(show.time * 11.3f + 2.0f);
 			const float much = (show.glow * (1.0f - 0.6f * Smooth(show.gone)) + 0.5f * show.flash) * flicker;
-			if (!show.light) {
-				if (much < 0.01f) {
-					return;
-				}
-				show.light.reset(RE::NiPointLight::Create());
-				if (!show.light) {
-					return;
-				}
-				show.light->name = "CrimsonBooksTome";
-			}
-			auto& light = *show.light;
-			if (light.parent != a_stand) {
-				if (light.parent) {
-					light.parent->DetachChild(&light);
-				}
-				a_stand->AttachChild(&light, true);
-			}
-			auto&      data = light.GetLightRuntimeData();
-			const auto color = Mix(Look().light, Look().hot, 0.25f);
-			data.ambient = {};
-			data.diffuse = color;
-			data.radius = { kLightRadius, kLightRadius, kLightRadius };
-			data.fade = kLightPower * std::max(much, 0.0f);
-			light.local.translate = show.middle + show.out * kLightAhead;
-			RE::NiUpdateData update{};
-			light.Update(update);
-			if (!show.lit) {
-				light.SetLightAttenuation(kLightRadius);
-				if (const auto lights = Lights()) {
-					RE::ShadowSceneNode::LIGHT_CREATE_PARAMS params{};
-					params.dynamic = true;
-					params.affectLand = true;
-					params.affectWater = true;
-					params.neverFades = true;
-					params.fov = 1.0f;
-					params.falloff = 1.0f;
-					params.nearDistance = 5.0f;
-					params.depthBias = 1.0f;
-					show.lit = lights->AddLight(&light, params) != nullptr;
-					if (!show.lit) {
-						logs::warn("The game didn't take the tome's light");
-					} else {
-						logs::debug("The tome shines: {} light, {} rays and specks", Look().name, show.effects ? "with" : "without");
-					}
-				}
-			}
-		}
-
-		void Play(RE::BSSoundHandle& a_handle, const char* a_name, float a_volume)
-		{
-			const auto audio = RE::BSAudioManager::GetSingleton();
-			if (!audio) {
+			if (!show.lamp.light && much < 0.01f) {
 				return;
 			}
-			audio->GetSoundHandleByName(a_handle, a_name, 0x1A);
-			if (!a_handle.IsValid()) {
-				logs::debug("Sound {} not found", a_name);
-				return;
+			if (Light(show.lamp, a_stand, "CrimsonBooksTome", show.middle + show.out * kLightAhead, Mix(Look().light, Look().hot, 0.25f), kLightRadius, kLightPower * much)) {
+				logs::debug("The tome shines: {} light, {} rays and specks", Look().name, show.effects ? "with" : "without");
 			}
-			a_handle.SetPosition(show.middle);
-			a_handle.SetVolume(a_volume);
-			a_handle.Play();
 		}
 
 		void Silence(std::uint16_t a_time)
@@ -967,7 +807,7 @@ namespace Tome
 		{
 			const bool wanted = show.glowTo > 0.1f && show.gone < 0.6f;
 			if (wanted && !show.sounding) {
-				Play(show.sound, Look().sound, 0.0f);
+				Play(show.sound, nullptr, Look().sound, 0.0f, show.middle);
 				show.sounding = true;
 			} else if (!wanted) {
 				Silence(900);
@@ -1034,9 +874,15 @@ namespace Tome
 		show.glowTo = Clamp01(a_glow);
 		if (a_gone > 0.0f && show.gone <= 0.0f && show.on) {
 			RE::BSSoundHandle sound;
-			Play(sound, "UIEnchantingItemDestroy", 0.8f);
+			Play(sound, nullptr, "UIEnchantingItemDestroy", 0.8f, show.middle);
 		}
 		show.gone = std::max(show.gone, Clamp01(a_gone));
+	}
+
+	void Spoil()
+	{
+		Silence(400);  // (the sound is its school's)
+		show.spoiled = true;
 	}
 
 	void Let()
@@ -1048,12 +894,9 @@ namespace Tome
 	void Drop()
 	{
 		Silence(150);
-		Unlight();
-		for (const auto& object : { show.effects.get() ? static_cast<RE::NiAVObject*>(show.effects.get()) : nullptr, show.model.get() }) {
-			if (object && object->parent) {
-				object->parent->DetachChild(object);
-			}
-		}
+		PutOut(show.lamp);
+		TakeDown(show.effects.get());
+		TakeDown(show.model.get());
 		ReleaseBook();
 		show = {};
 	}
@@ -1081,7 +924,7 @@ namespace Tome
 		// (the last of it goes with a flash)
 		if (show.flashed >= 0.0f || show.gone >= 0.8f) {
 			show.flashed = std::max(show.flashed, 0.0f) + step;
-			show.flash = Smooth(show.flashed / 0.25f) * (1.0f - Smooth((show.flashed - 0.25f) / 0.8f));
+			show.flash = show.spoiled ? 0.0f : Smooth(show.flashed / 0.25f) * (1.0f - Smooth((show.flashed - 0.25f) / 0.8f));
 		}
 
 		if (show.model && show.model->parent && !show.model->GetAppCulled()) {
@@ -1100,9 +943,7 @@ namespace Tome
 		UpdateLight(a_stand);
 		UpdateSound();
 		if (show.model && show.gone >= 1.0f && show.nextSpot >= show.spots.size()) {
-			if (show.model->parent) {
-				show.model->parent->DetachChild(show.model.get());
-			}
+			TakeDown(show.model.get());
 			ReleaseBook();
 			logs::debug("Nothing is left of the tome, only its specks");
 		}

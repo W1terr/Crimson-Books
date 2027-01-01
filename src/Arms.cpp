@@ -2,6 +2,7 @@
 
 #include "MathUtil.h"
 #include "Mesh.h"
+#include "SkinNodes.h"
 #include "SkinSlots.h"
 
 namespace Arms
@@ -164,7 +165,7 @@ namespace Arms
 		}
 
 		// the skin's triangles without those that aren't an arm's
-		Cut Trim(Piece& a_piece, const std::vector<Bone>& a_bones)
+		Cut Trim(Piece& a_piece, const std::vector<Bone>& a_bones, const SkinNodes& a_nodes)
 		{
 			const auto& skin = *a_piece.skin;
 			const auto  game = a_piece.game.get();
@@ -175,7 +176,7 @@ namespace Arms
 			// where the cut is, from the mesh's own space
 			std::array<std::optional<NiTransform>, 2> upper;
 			for (std::uint32_t i = 0; i < a_bones.size(); ++i) {
-				const std::string_view name{ skin.bones[i] ? skin.bones[i]->name.c_str() : "" };
+				const std::string_view name{ a_nodes.Has(skin.bones[i]) ? skin.bones[i]->name.c_str() : "" };
 				if (name.starts_with("NPC L UpperArm [") || name.starts_with("NPC R UpperArm [")) {
 					upper[a_bones[i].side] = skin.skinData->GetBoneDataSkinToBone(i);
 				}
@@ -267,7 +268,7 @@ namespace Arms
 			return Cut::kSome;
 		}
 
-		Cut Look(Piece& a_piece)
+		Cut Look(Piece& a_piece, const SkinNodes& a_nodes)
 		{
 			const auto skin = a_piece.skin.get();
 			if (!skin) {
@@ -282,7 +283,7 @@ namespace Arms
 			bool              hand = false;
 			for (std::uint32_t i = 0; i < bones.size(); ++i) {
 				const auto* node = skin->bones[i];
-				if (!node) {
+				if (!a_nodes.Has(node)) {
 					continue;
 				}
 				const std::string_view name{ node->name.c_str(), node->name.size() };
@@ -297,7 +298,7 @@ namespace Arms
 			std::size_t without = 0;
 			const bool  named = std::any_of(skin->bones, skin->bones + bones.size(), [](const RE::NiAVObject* a_node) { return a_node != nullptr; });
 			for (std::uint32_t i = 0; i < bones.size(); ++i) {
-				if (skin->bones[i]) {
+				if (a_nodes.Has(skin->bones[i])) {
 					continue;
 				}
 				++without;
@@ -310,7 +311,7 @@ namespace Arms
 				}
 				float best = FLT_MAX;
 				for (std::uint32_t j = 0; j < bones.size(); ++j) {
-					if (!skin->bones[j]) {
+					if (!a_nodes.Has(skin->bones[j])) {
 						continue;
 					}
 					if (const float away = (skin->skinData->GetBoneDataSkinToBone(j).Invert().translate - at).Length(); away < best) {
@@ -332,7 +333,7 @@ namespace Arms
 			if (arm == bones.size() && !shoulder) {
 				return Cut::kAll;  // gloves, bracers, rings
 			}
-			const auto cut = a_piece.game ? Trim(a_piece, bones) : Cut::kUnknown;
+			const auto cut = a_piece.game ? Trim(a_piece, bones, a_nodes) : Cut::kUnknown;
 			if (cut == Cut::kUnknown) {
 				// (rather too much of the body than no hands)
 				const bool whole = hand || arm * 2 > bones.size();
@@ -359,6 +360,7 @@ namespace Arms
 		const auto            from = std::chrono::steady_clock::now();
 		std::array<int, 4>    counts{};
 		std::vector<Piece>    next;
+		const SkinNodes       nodes(a_body);
 		RE::BSVisit::TraverseScenegraphGeometries(a_body, [&](RE::BSGeometry* a_geometry) {
 			const auto skin = a_geometry->GetGeometryRuntimeData().skinInstance.get();
 			auto*      partition = skin ? skin->skinPartition.get() : nullptr;
@@ -388,7 +390,7 @@ namespace Arms
 			piece.geometry.reset(a_geometry);
 			piece.skin.reset(skin);
 			piece.game.reset(partition);
-			const auto cut = Look(piece);
+			const auto cut = Look(piece, nodes);
 			++counts[static_cast<std::size_t>(cut)];
 			if (cut == Cut::kSome) {
 				skin->skinPartition = piece.ours;

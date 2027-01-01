@@ -7,6 +7,9 @@ namespace OtherTexts
 {
 	void Install();  // data loaded
 
+	bool There();  // such a mod is installed; any thread
+	bool Works();
+
 	bool Is(std::string_view a_description);  // only a mark for the mod that writes the text
 
 	// The text, as the mod would give it to the Book Menu; nullopt: it didn't answer. Main thread.

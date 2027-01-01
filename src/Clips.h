@@ -65,6 +65,9 @@ namespace Clips
 	inline Clip noteNext, notePrev, noteNextBack, notePrevBack;
 	// a map of the lakes: a wide sheet in both hands. (No frames: the files aren't there; it's held like a letter then.)
 	inline Clip mapOut, mapRead, mapIn;
+	// a light spell for what is read: the free hand (a book's and a map's right one) passes over it. (No frames: the file isn't there; no
+	// light for that then.)
+	inline Clip bookLight, noteLight, noteLightBack, mapLight;
 
 	// the item's middle while it's read (feet, facing +y): where the camera looks
 	inline constexpr RE::NiPoint3 kBookLook{ -3.0f, 28.5f, 96.9f };

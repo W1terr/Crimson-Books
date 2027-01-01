@@ -12,5 +12,7 @@ namespace Reader
 	void OnInputLoaded();
 	void Reset();         // before a game load / a new game
 
+	void BeforeSave();
+	void AfterLoad();
 	void ReadAnimations();   // the menu's button: the animation files again, once the hands are free
 }

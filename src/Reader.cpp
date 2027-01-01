@@ -4,6 +4,8 @@
 #include "AnimFiles.h"
 #include "Arms.h"
 #include "Body.h"
+#include "BookEvents.h"
+#include "BookLight.h"
 #include "Camera.h"
 #include "EasyText.h"
 #include "Falling.h"
@@ -19,10 +21,15 @@
 #include "Mesh.h"
 #include "OtherTexts.h"
 #include "Overlays.h"
+#include "PageGlint.h"
 #include "Pages.h"
 #include "Paper.h"
 #include "ReadEvent.h"
+#include "ScholarsHabit.h"
 #include "Settings.h"
+#include "SkinNodes.h"
+#include "SpellLearning.h"
+#include "SpellTutor.h"
 #include "Tags.h"
 #include "Tome.h"
 
@@ -170,6 +177,15 @@ namespace Reader
 		constexpr float kTomeFallsFrom = 1.35f;
 		constexpr float kTomeFalls = 2.0f;
 		constexpr float kTomeBack = 3.9f;            // the camera is yours again, or the inventory opens
+		// ... one that has to be studied (the mod Spell Tutor): so long, pages are turned and the time passes, until it is known what
+		// came of it. Then what is seen of that, before the book is closed or falls apart
+		constexpr float kStudyLeast = 3.4f;
+		constexpr float kStudyEachHour = 2.2f;
+		constexpr float kStudyMost = 7.0f;
+		constexpr float kStudyLeafRest = 0.35f;  // between two pages
+		constexpr float kLessonSeen = 1.3f;
+		constexpr float kLightDies = 0.9f;
+		constexpr float kLightLeast = 0.35f;     // learned bit by bit: nothing of it yet
 		constexpr float kHurry = 2.2f;               // closed while a page turns: it falls this much faster
 
 		// The camera goes a little with the mouse or the right stick while you read: at the eyes it turns, over the shoulder it
@@ -322,6 +338,17 @@ namespace Reader
 			};
 			Change change;
 			float  freeHolds{ 0.0f };  // how much the free hand is at the sheets
+
+			// a light spell for what is read
+			struct Light
+			{
+				const RE::SpellItem* spell{ nullptr };  // the one the player knows (none: there is no key for it)
+				float                lookIn{ 0.0f };    // until that is asked again
+				bool                 queued{ false };
+				bool                 comes{ false };  // the hand brings it
+				bool                 on{ false };
+			};
+			Light light;
 			Metrics                                      metrics;
 
 			struct SpellTome
@@ -330,6 +357,29 @@ namespace Reader
 				bool           learned{ false };  // the book is gone, the spell is there
 				bool           hurry{ false };
 				float          wide{ 0.0f };      // the camera's way to kTomeView
+
+				// it has to be studied
+				enum class Lesson
+				{
+					kNone,     // the spell is learned as the book falls apart
+					kStudied,
+					kAsked,    // the game has used the tome up, the mod that teaches says what comes of it
+					kLearned,  // ... the spell, and the tome is used up: it floats and falls apart
+					kKept,     // ... the spell, and the tome is there again
+					kPartly,   // ... some more of the spell
+					kFailed,   // ... nothing
+					kLeft,     // ... nothing was tried: it is put away again
+					kLost      // ... nothing, and the tome is gone
+				};
+				Lesson lesson{ Lesson::kNone };
+				bool   asksFirst{ false };  // Immersive Spell Learning: it asks over the open book, the study comes after that
+				float  lessonTime{ 0.0f };  // seconds in it (at animation speed 1)
+				float  studyTime{ 0.0f };
+				float  hours{ 0.0f };   // of the game's time: all of it, what has passed
+				float  passed{ 0.0f };
+				float  leafIn{ 0.0f };  // until the next page is turned
+				float  known{ -1.0f };  // learned bit by bit: how much is known, how much is seen of that
+				float  knownSeen{ 0.0f };
 			};
 			SpellTome tome;
 			bool                                         placed{ false };
@@ -538,6 +588,7 @@ namespace Reader
 
 			std::vector<Flag> disabledControls;
 			std::vector<RE::PlayerInputHandler*> heldHandlers;  // the feet: what was switched off
+			RE::PlayerInputHandler* heldActivate{ nullptr };
 			bool                                 feetHeld{ false };
 			bool              vanityOff{ false };  // the game's own camera ride when nothing is pressed for long
 			bool              hudHidden{ false };
@@ -575,6 +626,7 @@ namespace Reader
 		std::atomic<int>  pageRequested{ 0 };   // books: +1 / -1
 		std::atomic<bool> openRequested{ false };  // a closed book
 		std::atomic<bool> gripRequested{ false };  // a letter: the other hand
+		std::atomic<bool> lightRequested{ false };  // the light spell: on, off
 		std::atomic<int>  mouseX{ 0 };  // moved since the last frame
 		std::atomic<int>  mouseY{ 0 };
 		std::atomic<float> stickX{ 0.0f };  // the right stick as it is
@@ -610,6 +662,11 @@ namespace Reader
 		// a spell tome in the air, before it is all gone
 		bool Floating() { return state.phase == Phase::kFloat && !state.tome.learned; }
 
+		using Lesson = State::SpellTome::Lesson;
+
+		// nobody knows yet whether the spell is learned and whether there still is a tome
+		bool Undecided() { return state.tome.lesson == Lesson::kAsked; }
+
 		// open before the reader
 		bool Up() { return state.phase == Phase::kOpen || Held() || Floating(); }
 
@@ -621,7 +678,7 @@ namespace Reader
 		void WholeBody();
 		bool BackToFirstPerson();
 
-		float Speed() { return std::clamp(Settings::Copy().animationSpeed, 0.3f, 3.0f); }
+		float Speed() { return std::clamp(Settings::One(&Settings::Values::animationSpeed), 0.3f, 3.0f); }
 
 		RE::PlayerCharacter* Player() { return RE::PlayerCharacter::GetSingleton(); }
 
@@ -867,6 +924,61 @@ namespace Reader
 			}
 		}
 
+		// The controls a reading has given back. Who keeps a note of them when a menu opens and sets them by it when it closes (the
+		// game does for some, and mods for dialogues) brings back what was off while the book was open, and it would stay off.
+		struct
+		{
+			std::uint32_t flags{ 0 };
+			float         left{ 0.0f };
+		} given;
+
+		constexpr float kWatchGiven = 3.0f;  // seconds after the last menu
+		constexpr std::array kHeldControls{ Flag::kLooking, Flag::kActivate, Flag::kMenu, Flag::kPOVSwitch, Flag::kFighting, Flag::kWheelZoom, Flag::kJumping };
+
+		void WatchGiven(float a_delta)
+		{
+			constexpr auto bits = [](auto... a_flags) { return (static_cast<std::uint32_t>(a_flags) | ...); };
+			constexpr auto kSurely = bits(Flag::kLooking, Flag::kMenu);
+			if (given.flags == 0) {
+				return;
+			}
+			const auto ui = RE::UI::GetSingleton();
+			const auto controls = RE::ControlMap::GetSingleton();
+			if (!ui || !controls || ui->GameIsPaused() || CoveringMenuOpen()) {
+				given.left = kWatchGiven;
+				return;
+			}
+			// (a script that holds the player takes the movement as well: that one is left alone)
+			const auto on = controls->GetRuntimeData().enabledControls.underlying();
+			const auto stays = bits(Flag::kMovement, Flag::kSneaking) & ~given.flags;
+			if ((given.flags & kSurely) == kSurely && (on & given.flags) == 0 && (on & stays) == stays) {
+				logs::info("The controls of the reading are off again (a menu, a dialogue or a saved game brought them back as they were): on, {:X}", given.flags);
+				controls->ToggleControls(static_cast<Flag>(given.flags), true, true);
+				given = {};
+			} else if ((given.left -= a_delta) <= 0.0f) {
+				given = {};
+			}
+		}
+
+		// A Scholar's Habit counts a reading only while the controls for "activate" are on (and has its thought only if they are on right
+		// after it). With that mod, on a seat, they stay on, and the key itself is held.
+		bool HoldActivateKey()
+		{
+			if (state.heldActivate) {
+				return true;
+			}
+			const auto player = RE::PlayerCharacter::GetSingleton();
+			const auto actorState = player ? player->AsActorState() : nullptr;
+			const auto playerControls = RE::PlayerControls::GetSingleton();
+			RE::PlayerInputHandler* const key = playerControls ? playerControls->activateHandler : nullptr;
+			if (!key || !actorState || actorState->GetSitSleepState() != RE::SIT_SLEEP_STATE::kIsSitting || !ScholarsHabit::Wanted() || !key->IsInputEventHandlingEnabled()) {
+				return false;
+			}
+			key->SetInputEventHandlingEnabled(false);
+			state.heldActivate = key;
+			return true;
+		}
+
 		void DisableControls()
 		{
 			const auto controls = RE::ControlMap::GetSingleton();
@@ -877,8 +989,11 @@ namespace Reader
 				state.menuOver = true;
 				return;  // (once it is closed)
 			}
-			for (const auto flag : { Flag::kLooking, Flag::kActivate, Flag::kMenu, Flag::kPOVSwitch, Flag::kFighting,
-					 Flag::kWheelZoom, Flag::kJumping }) {
+			given = {};
+			for (const auto flag : kHeldControls) {
+				if (flag == Flag::kActivate && HoldActivateKey()) {
+					continue;
+				}
 				if (controls->AreControlsEnabled(flag)) {
 					controls->ToggleControls(flag, false, false);
 					state.disabledControls.push_back(flag);
@@ -905,6 +1020,9 @@ namespace Reader
 		// (the feet are held longer than the rest, see FeetStill)
 		void RestoreControls(bool a_feet = true)
 		{
+			if (const auto key = std::exchange(state.heldActivate, nullptr)) {
+				key->SetInputEventHandlingEnabled(true);
+			}
 			if (std::exchange(state.vanityOff, false)) {
 				if (const auto camera = RE::PlayerCamera::GetSingleton()) {
 					camera->GetRuntimeData2().allowAutoVanityMode = true;
@@ -922,7 +1040,9 @@ namespace Reader
 					if (!a_feet && (a_flag == Flag::kJumping || a_flag == Flag::kMovement)) {
 						return false;
 					}
-					controls->ToggleControls(a_flag, true, false);
+					controls->ToggleControls(a_flag, true, true);  // (in the game's own note of them too)
+					given.flags |= static_cast<std::uint32_t>(a_flag);
+					given.left = kWatchGiven;
 					return true;
 				});
 			}
@@ -1601,12 +1721,20 @@ namespace Reader
 
 		bool TurningPage() { return Playing(Clips::bookNext) || Playing(Clips::bookPrev); }
 
+		bool IsLightClip(const Clips::Clip* a_clip)
+		{
+			return a_clip == &Clips::bookLight || a_clip == &Clips::noteLight || a_clip == &Clips::noteLightBack || a_clip == &Clips::mapLight;
+		}
+
+		bool Lighting() { return IsLightClip(state.clipNow.clip); }
+
 		bool ClipOver() { return !state.clipNow.clip || state.clipNow.time >= state.clipNow.clip->duration - 0.001f; }
 
 		// clip seconds per second
 		float ClipRate(const State::ClipPlay& a_play)
 		{
-			const bool hurry = state.closeAsked && (a_play.clip == &Clips::bookNext || a_play.clip == &Clips::bookPrev);
+			const bool hurry = (state.closeAsked && (a_play.clip == &Clips::bookNext || a_play.clip == &Clips::bookPrev)) ||
+			                   (IsLightClip(a_play.clip) && (state.closeAsked || pageRequested != 0 || flipRequested != 0 || gripRequested));
 			return a_play.rate * (hurry ? kHurry : 1.0f) * Speed();
 		}
 
@@ -1769,14 +1897,7 @@ namespace Reader
 					state.hiddenHead.emplace_back(a_object);
 				}
 			};
-			const auto onHead = [head](const RE::NiAVObject* a_node) {
-				for (auto node = a_node; node; node = node->parent) {
-					if (node == head) {
-						return true;
-					}
-				}
-				return false;
-			};
+			const SkinNodes onHead(head);
 			const auto before = state.hiddenHead.size();
 			hide(player->GetFaceNodeSkinned());
 			if (const auto& biped = player->GetBiped(false)) {
@@ -1799,12 +1920,12 @@ namespace Reader
 					for (std::uint32_t i = 0; i < skin->skinData->GetBoneCount(); ++i) {
 						if (const auto* bone = skin->bones[i]) {
 							++bones;
-							on += onHead(bone) ? 1 : 0;
+							on += onHead.Has(bone) ? 1 : 0;
 						}
 					}
 					follows = bones > 0 && on * 2 > bones;
 				} else {
-					follows = onHead(a_geometry);
+					follows = onHead.Has(a_geometry);
 				}
 				if (follows) {
 					hide(a_geometry);
@@ -2369,6 +2490,34 @@ namespace Reader
 				shown.page == state.page ? "" : " (not drawn yet)");
 		}
 
+		// the light spell: the hand that has it and the middle of what it lights
+		void PlaceLight()
+		{
+			if (!BookLight::Busy() || !state.placed) {
+				return;
+			}
+			const int         side = state.kind == Kind::kBook || state.metrics.wide ? 1 : FreeHand();
+			const auto        hand = Body::HandWorld(static_cast<Body::Side>(side));
+			const NiTransform item = InHands();
+			const float       half = state.kind == Kind::kBook ? 11.0f * Clips::kFitBookScale : NoteHalf()[1] * Growth().y;
+			BookLight::Where({ .hand = ApplyTo(hand, kPalm), .palm = Column(hand.rotate, 1) * -1.0f, .page = state.itemPoint, .up = Column(item.rotate, 1), .tall = half * BodyScale(),
+				.out = Normalized(PosedEyes() - state.itemPoint), .size = BodyScale() });
+		}
+
+		// the golden shimmer: all over what is read
+		void PlaceGlint()
+		{
+			if (!PageGlint::Busy() || !state.placed) {
+				return;
+			}
+			const bool        book = state.kind == Kind::kBook;
+			const NiTransform item = InHands();
+			const float       wide = book ? kBookPage * Clips::kFitBookScale : NoteHalf()[0] * Growth().x;
+			const float       tall = book ? 11.0f * Clips::kFitBookScale : NoteHalf()[1] * Growth().y;
+			PageGlint::Where({ .middle = state.itemPoint, .up = Column(item.rotate, 1), .out = Normalized(PosedEyes() - state.itemPoint), .wide = wide * BodyScale(), .tall = tall * BodyScale(),
+				.size = BodyScale() });
+		}
+
 		// once a frame, after the game animated the skeletons: the body is set to the clip's pose, the item lies where its hands
 		// have it, the hands stay on it
 		void Pose()
@@ -2498,6 +2647,8 @@ namespace Reader
 			}
 			Body::Apply(goals);
 			FollowEyes();
+			PlaceLight();
+			PlaceGlint();
 		}
 
 		// ---- the flow ----
@@ -2772,7 +2923,7 @@ namespace Reader
 		void LookAround(Camera::Pose& a_pose)
 		{
 			const float half = FieldOfView::ToHalfHeight(FieldOfView::Shown());
-			const float amount = Smooth(state.lookWeight) * state.lookTurning * Smooth(Camera::Amount()) * Settings::Copy().lookAround;
+			const float amount = Smooth(state.lookWeight) * state.lookTurning * Smooth(Camera::Amount()) * Settings::One(&Settings::Values::lookAround);
 			if (!Active() || half <= 0.0f || amount <= 0.0f) {
 				return;
 			}
@@ -3172,7 +3323,7 @@ namespace Reader
 		bool BackWanted()
 		{
 			const auto settings = Settings::Copy();
-			return state.fromInventory && !state.dropped && (state.tome.learned ? settings.tomeToInventory : settings.backToInventory) && OnlyGameMenus(false);
+			return state.fromInventory && !state.dropped && (state.tome.learned || state.tome.lesson == Lesson::kKept ? settings.tomeToInventory : settings.backToInventory) && OnlyGameMenus(false);
 		}
 
 		// the inventory opens again as soon as the item is in the pocket
@@ -3216,6 +3367,7 @@ namespace Reader
 			}
 			Tome::Let();
 			Detach(state.second);
+			BookLight::Let();
 			// the world reference is back in its place (unless it was picked up)
 			if (state.worldModel) {
 				const auto ref = state.pending.ref.get();
@@ -3626,7 +3778,8 @@ namespace Reader
 		// The spell is learned the way the game does it: its own function teaches it, and says if the tome is used up. Who takes
 		// it from the inventory then, that function or the menu that asked it, is seen by what is left. (Mods that keep the tomes
 		// say it isn't used up.)
-		void Learn(RE::TESObjectBOOK* a_book, RE::SpellItem* a_spell)
+		// a_tutor: Spell Tutor has the last word on it, its own way
+		void Learn(RE::TESObjectBOOK* a_book, RE::SpellItem* a_spell, bool a_tutor = false)
 		{
 			const auto player = Player();
 			const int  before = player && a_book ? player->GetItemCount(a_book) : 0;
@@ -3636,7 +3789,11 @@ namespace Reader
 			}
 			const bool used = readBook(a_book, player);
 			const bool knows = player->HasSpell(a_spell);
-			int        left = player->GetItemCount(a_book);
+			if (a_tutor && used && knows) {
+				SpellTutor::Ask(a_book, a_spell, before, false);
+				return;
+			}
+			int left = player->GetItemCount(a_book);
 			if (used && knows && left >= before) {
 				player->RemoveItem(a_book, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
 				left = player->GetItemCount(a_book);
@@ -3652,7 +3809,160 @@ namespace Reader
 			if (std::exchange(state.hudHidden, false)) {
 				HideHud(false);  // (it says what was learned)
 			}
-			Learn(state.pending.book, state.tome.spell);
+			if (state.tome.lesson == Lesson::kNone) {
+				Learn(state.pending.book, state.tome.spell);
+			}
+		}
+
+		// ---- a spell tome that has to be studied ----
+
+		void SetLesson(Lesson a_lesson)
+		{
+			state.tome.lesson = a_lesson;
+			state.tome.lessonTime = 0.0f;
+		}
+
+		void FloatTome()
+		{
+			PlayClip(Clips::tomeFloat, 1.0f);
+			SetPhase(Phase::kFloat);
+		}
+
+		// a_hours since the study began
+		void PassTime(float a_hours)
+		{
+			const auto calendar = RE::Calendar::GetSingleton();
+			if (calendar && calendar->gameHour && a_hours > state.tome.passed) {
+				calendar->gameHour->value += a_hours - std::exchange(state.tome.passed, a_hours);
+			}
+		}
+
+		// Immersive Spell Learning (or whoever Don't Eat Spell Tomes tells) has the word
+		void AskLearning(RE::TESObjectBOOK* a_book, RE::SpellItem* a_spell, bool a_shown)
+		{
+			SpellLearning::Ask(a_book, a_spell, a_shown, [a_book] { readBook(a_book, Player()); });
+		}
+
+		void HearAnswer(const SpellTutor::Answer& a_answer)
+		{
+			auto& tome = state.tome;
+			if (a_answer.learned) {
+				tome.known = tome.known < 0.0f ? tome.known : 1.0f;
+			} else if (!a_answer.studied) {
+				SetLesson(Lesson::kLeft);
+				return;
+			} else if (a_answer.kept) {
+				tome.known = a_answer.known;
+			}
+			SetLesson(a_answer.learned ? (a_answer.kept ? Lesson::kKept : Lesson::kLearned) : !a_answer.kept ? Lesson::kLost : a_answer.known >= 0.0f ? Lesson::kPartly : Lesson::kFailed);
+			if (tome.lesson == Lesson::kLearned) {
+				FloatTome();
+			}
+		}
+
+		// The study is over. The game teaches the spell and uses the tome up, and Spell Tutor says whether it stays that way.
+		void AskTutor()
+		{
+			const auto player = Player();
+			const auto book = state.pending.book;
+			const int  before = player ? player->GetItemCount(book) : 0;
+			if (before <= 0) {
+				logs::warn("The tome isn't carried any more: nothing is learned from it");
+				state.closeAsked = true;
+				return;
+			}
+			if (std::exchange(state.hudHidden, false)) {
+				HideHud(false);  // (it says what came of it)
+			}
+			SetLesson(Lesson::kAsked);
+			state.pending.extra = nullptr;  // (a tome that is given back is a new item, this one's data is gone)
+			if (state.tome.asksFirst) {
+				AskLearning(book, state.tome.spell, true);
+				return;
+			}
+			const bool used = readBook(book, player);
+			if (const bool knows = player->HasSpell(state.tome.spell); used && knows) {
+				SpellTutor::Ask(book, state.tome.spell, before, true);
+			} else {
+				logs::info("{}: {} without Spell Tutor (another mod?)", BookName(book), knows ? "learned" : "not learned");
+				HearAnswer({ knows, player->GetItemCount(book) >= before, -1.0f });
+			}
+		}
+
+		void UpdatePage(float a_delta);
+
+		// open in the hands
+		void UpdateLesson(float a_delta)
+		{
+			auto& tome = state.tome;
+			auto& turn = state.turn;
+			tome.lessonTime += a_delta * Speed();
+			UpdatePage(a_delta);
+			const bool still = turn.dir == 0 && turn.leaf != State::Leaf::kTurning && !turn.show;
+			switch (tome.lesson) {
+			case Lesson::kStudied:
+				{
+					const float into = tome.lessonTime - kTomeShines;
+					if (tome.studyTime > 0.0f) {
+						PassTime(tome.hours * Clamp01(into / tome.studyTime));
+						tome.leafIn = still ? tome.leafIn - a_delta * Speed() : kStudyLeafRest;
+						if (still && into >= 0.0f && tome.leafIn <= 0.0f && into < tome.studyTime - kLeafTime) {
+							turn.queued = 1;
+						}
+					}
+					if (into >= tome.studyTime && still && turn.queued == 0) {
+						AskTutor();
+					}
+				}
+				break;
+			case Lesson::kAsked:
+				if (!tome.asksFirst) {
+					if (const auto answer = SpellTutor::Answered()) {
+						HearAnswer(*answer);
+					}
+					break;
+				}
+				// (the time passes: pages turn, the mod itself moves the clock)
+				tome.leafIn = still ? tome.leafIn - a_delta * Speed() : kStudyLeafRest;
+				if (still && turn.queued == 0) {
+					if (const auto answer = SpellLearning::Answered()) {
+						HearAnswer(*answer);
+						DisableControls();  // (its script has just switched them on)
+					} else if (SpellLearning::Studying() && tome.leafIn <= 0.0f) {
+						turn.queued = 1;
+					}
+				}
+				break;
+			case Lesson::kLost:
+				if (tome.lessonTime >= kLessonSeen) {
+					Tome::Spoil();
+					FloatTome();
+				}
+				break;
+			default:
+				if (tome.lessonTime >= kLessonSeen || tome.lesson == Lesson::kLeft) {
+					state.closeAsked = true;
+				}
+				break;
+			}
+		}
+
+		// how bright a tome shines that is studied
+		float LessonLight(float a_delta)
+		{
+			auto&       tome = state.tome;
+			const float t = tome.lessonTime;
+			tome.knownSeen = Toward(tome.knownSeen, std::max(tome.known, 0.0f), a_delta * 0.6f);
+			const float much = tome.known < 0.0f ? 1.0f : std::lerp(kLightLeast, 1.0f, tome.knownSeen);
+			switch (tome.lesson) {
+			case Lesson::kFailed:
+			case Lesson::kLost:
+				return much * Clamp01(1.0f - t / kLightDies) * (0.55f + 0.45f * std::sin(t * 23.0f) * std::sin(t * 9.0f + 1.2f));
+			case Lesson::kNone:
+				return 1.0f;
+			default:
+				return much;
+			}
 		}
 
 		// the light and how much of the book is gone
@@ -3665,7 +3975,7 @@ namespace Reader
 			const bool  out = state.phase >= Phase::kBring && state.phase != Phase::kRelease && !state.dropped;
 			const float open = out && state.placed ? Smooth((state.now.item.cover - 0.08f) / 0.75f) : 0.0f;
 			const float gone = tome.learned ? 1.0f : state.phase == Phase::kFloat ? Clamp01((state.clipNow.time - kTomeFallsFrom) / kTomeFalls) : 0.0f;
-			Tome::Set(gone >= 0.95f ? 0.0f : open, gone);
+			Tome::Set(gone >= 0.95f ? 0.0f : open * LessonLight(a_delta), gone);
 			if (!state.leaving && Up() && state.now.item.cover > 0.3f) {
 				tome.wide = std::min(tome.wide + a_delta / kTomeViewTime, 1.0f);
 			}
@@ -3677,13 +3987,18 @@ namespace Reader
 			const auto settings = Settings::Copy();
 			const auto player = Player();
 			TellScripts(true);
-			const bool floats = state.phase == Phase::kFloat;
+			const bool floats = state.phase == Phase::kFloat || state.tome.lesson == Lesson::kLost;
+			if (state.tome.lesson == Lesson::kLost) {
+				Tome::Spoil();
+			}
 			logs::info("{}", floats ? std::string("The tome falls apart at once") : std::format("The {} falls from the hands", KindName(state.kind)));
 			if (floats) {
 				Tome::Set(1.0f, 0.01f);
 			}
 			Tome::Let();
 			Hints::Hide();
+			BookLight::Let();
+			state.light = {};
 			WholeBody();
 			HideBody(false);
 			const auto where = state.placed ? state.itemPoint : EyePoint() + BodyFrame(EyePoint()).forward * 20.0f;
@@ -3691,7 +4006,7 @@ namespace Reader
 			CheckTaken();
 			if (state.fromWorld) {
 				ItemFalls(kKnockedSpeed);
-			} else if (state.pending.book && player && !floats && Carried(state.pending.book)) {
+			} else if (state.pending.book && player && !floats && !Undecided() && Carried(state.pending.book)) {
 				RE::ExtraDataList* extra = state.fromInventory || state.carried ? state.pending.extra : nullptr;
 				if (extra && extra->HasQuestObjectAlias()) {
 					logs::info("A quest item: it stays in the inventory");
@@ -3747,7 +4062,7 @@ namespace Reader
 
 		void StartPage(int a_dir)
 		{
-			if (!HasSpread(a_dir)) {
+			if (!state.tome.spell && !HasSpread(a_dir)) {
 				logs::debug("No page to turn to {} (page {} of {})", a_dir > 0 ? "forward" : "back", state.page + 1, PageCount());
 				return;
 			}
@@ -3757,7 +4072,7 @@ namespace Reader
 			auto& turn = state.turn;
 			turn.dir = a_dir;
 			turn.from = state.page;
-			turn.to = state.page + a_dir * 2;
+			turn.to = state.tome.spell ? state.page : state.page + a_dir * 2;  // (a tome's pages are all the same)
 			turn.waited = 0.0f;
 		}
 
@@ -3784,7 +4099,7 @@ namespace Reader
 			if (turn.dir != 0) {
 				const float t = state.clipNow.time - state.clipNow.clip->turnAt;
 				if (state.clipStop >= 0.0f && !turn.show) {
-					const bool drawn = NextDrawn();
+					const bool drawn = state.tome.spell || NextDrawn();
 					if (t >= -0.001f) {
 						turn.waited += a_delta;
 						if (drawn || turn.waited > kPicturesWait) {
@@ -3806,6 +4121,90 @@ namespace Reader
 					PlayClip(Clips::bookRead, 1.0f);
 				}
 			}
+		}
+
+		// ---- a light spell over the page ----
+
+		const Clips::Clip& LightClip()
+		{
+			return state.kind == Kind::kBook ? Clips::bookLight : state.metrics.wide ? Clips::mapLight : state.flipped ? Clips::noteLightBack : Clips::noteLight;
+		}
+
+		const Clips::Clip& ReadClip() { return state.kind == Kind::kBook ? Clips::bookRead : state.flipped ? Clips::noteBack : NoteReadClip(); }
+
+		// the hands have nothing else to do
+		bool HandsFree()
+		{
+			return state.phase == Phase::kReading && !state.closeAsked && !Lighting() && state.turn.dir == 0 && !state.turn.show && state.turn.leaf != State::Leaf::kTurning &&
+			       state.over.dir == 0 && state.change.dir == 0 && state.gripTime >= 1.0f;
+		}
+
+		void LookForLight(float a_delta)
+		{
+			constexpr float kEvery = 1.0f;
+			auto&           light = state.light;
+			if ((light.lookIn -= a_delta) > 0.0f) {
+				return;
+			}
+			light.lookIn = kEvery;
+			const auto* spell = Settings::One(&Settings::Values::lightSpell) && !state.tome.spell && !LightClip().frames.empty() ? BookLight::Known() : nullptr;
+			if (spell && !light.spell) {
+				logs::debug("A light spell for the page: {} ({:08X})", spell->GetName(), spell->GetFormID());
+			}
+			light.spell = spell;
+			light.on = light.on && spell;
+		}
+
+		// True: the hand is at it, the pages wait.
+		bool UpdateLight()
+		{
+			auto& light = state.light;
+			if (lightRequested.exchange(false)) {
+				light.queued = !light.queued;
+			}
+			if (Lighting() && ClipOver()) {
+				PlayClip(ReadClip(), 1.0f);
+			}
+			if (light.queued && light.on) {
+				light.queued = false;
+				light.on = false;
+				logs::debug("The light is put out");
+			} else if (light.queued && HandsFree()) {
+				light.queued = false;
+				if (light.spell) {
+					BookLight::Begin(light.spell);
+					light.comes = true;
+					PlayClip(LightClip(), 1.0f);
+				}
+			}
+			return Lighting();
+		}
+
+		// what is seen of it: in the hand while that gathers it and passes over the page, then over the page
+		void ShowLight()
+		{
+			if (!BookLight::Busy()) {
+				return;
+			}
+			constexpr float kKindles = 12.0f / Clips::kFps;  // (seconds in the clips: the palm is up; the hand is over the page; it goes back)
+			constexpr float kLights = 33.0f / Clips::kFps;
+			constexpr float kLeaves = 58.0f / Clips::kFps;
+			constexpr float kGone = 68.0f / Clips::kFps;
+			auto&           light = state.light;
+			const bool      reading = state.phase == Phase::kReading && !state.dropped;
+			const float     at = state.clipNow.time;
+			float           hand = 0.0f;
+			if (reading && Lighting()) {
+				hand = Smooth((at - kKindles) / 0.3f) * (1.0f - Smooth((at - kLeaves) / (kGone - kLeaves)));
+				if (at >= kLights && light.comes) {
+					light.comes = false;
+					light.on = true;
+				}
+			}
+			if (!reading || state.leaving || state.closeAsked) {
+				light.on = false;
+			}
+			BookLight::Set(hand, light.on ? 1.0f : 0.0f);
 		}
 
 		// ---- a letter turned over by the hands ----
@@ -3849,7 +4248,7 @@ namespace Reader
 		{
 			const int count = PageCount();
 			if (!state.second && !state.secondTried && count > 2 && TwoSided() && !state.picture && !Clips::noteNext.frames.empty() && !Clips::noteNextBack.frames.empty() &&
-				Settings::Copy().flipNotes) {
+				Settings::One(&Settings::Values::flipNotes)) {
 				state.secondTried = true;
 				state.second = LoadModel(state.modelPath.c_str());
 				if (state.second && !PrepareSheet(state.second.get(), 2)) {
@@ -3944,7 +4343,7 @@ namespace Reader
 				StartChange(a_dir, next);
 				return;
 			}
-			if (Settings::Copy().flipNotes) {
+			if (Settings::One(&Settings::Values::flipNotes)) {
 				StartOver(a_dir, next, 1.0f);
 			} else {
 				state.page = next;
@@ -4076,7 +4475,7 @@ namespace Reader
 				Settings::Save();
 				logs::info("The camera goes over the {} shoulder", left ? "left" : "right");
 			}
-			if (const float goal = Settings::Copy().leftShoulder ? -1.0f : 1.0f; state.shoulder.To() != goal && !state.leaving) {
+			if (const float goal = Settings::One(&Settings::Values::leftShoulder) ? -1.0f : 1.0f; state.shoulder.To() != goal && !state.leaving) {
 				state.shoulder.Go(goal, kShoulderTime);
 			}
 			state.shoulder.Step(a_delta);
@@ -4101,7 +4500,7 @@ namespace Reader
 		void UpdateWithClips(float a_delta)
 		{
 			const float speed = Speed();
-			if (Out()) {
+			if (Out() && !Undecided()) {
 				if (takeRequested.exchange(false)) {
 					TakeItem();
 				}
@@ -4112,7 +4511,8 @@ namespace Reader
 					Leave();
 				}
 				// (a page in the air comes down first, an item from the world into the hands)
-				if (state.closeAsked && !(state.phase == Phase::kBring && state.fromWorld && !FallsWhenDone()) && (state.turn.leaf != State::Leaf::kTurning || state.turn.leafOver) && !state.turn.show) {
+				if (state.closeAsked && !(state.phase == Phase::kBring && state.fromWorld && !FallsWhenDone()) && (state.turn.leaf != State::Leaf::kTurning || state.turn.leafOver) && !state.turn.show &&
+					(!Lighting() || ClipOver())) {
 					BeginClose();
 					return;
 				}
@@ -4166,12 +4566,16 @@ namespace Reader
 				}
 				break;
 			case Phase::kReading:
+				LookForLight(a_delta);
 				if (state.tome.spell) {
 					state.openTime = std::min(state.openTime + a_delta * speed, 1.0f);
-					if (state.clock * speed >= kTomeShines) {
-						PlayClip(Clips::tomeFloat, 1.0f);
-						SetPhase(Phase::kFloat);
+					if (state.tome.lesson != Lesson::kNone) {
+						UpdateLesson(a_delta);
+					} else if (state.clock * speed >= kTomeShines) {
+						FloatTome();
 					}
+				} else if (UpdateLight()) {
+					state.openTime = std::min(state.openTime + a_delta * speed, 1.0f);
 				} else if (state.kind == Kind::kNote) {
 					// (one thing at a time: the hands turn it over or change)
 					if (state.gripTime >= 1.0f) {
@@ -4266,6 +4670,7 @@ namespace Reader
 			state.gripTime = std::min(state.gripTime + a_delta * speed / kGripTime, 1.0f);
 			UpdateTome(a_delta);
 			UpdateGoingBack(a_delta);
+			ShowLight();
 			AdvanceClips(a_delta);
 			UpdateWeights(a_delta);
 		}
@@ -4304,9 +4709,32 @@ namespace Reader
 			}
 			if (readHeard >= state.readFrom && readHeardOf == book->GetFormID()) {
 				logs::info("Read: {:08X}, the game told its scripts itself", book->GetFormID());
-				return;
+			} else {
+				ReadEvent::Tell(state.listeners);
 			}
-			ReadEvent::Tell(state.listeners);
+			// (in this order, as the game has it. Closed follows in any case, should the book be away already)
+			BookEvents::Opened();
+			ScholarsHabit::Opened(book);
+		}
+
+		// ... and that it is closed: it is put away, falls, is taken or the reading ends in some other way
+		void TellClosed()
+		{
+			if (BookEvents::IsOpen() && (!Active() || !state.readTold || state.closeAsked || state.leaving || state.dropped || state.phase >= Phase::kClose)) {
+				BookEvents::Closed();
+				ScholarsHabit::Closed();
+			}
+		}
+
+		// this book has just given its bonus: the page shines once
+		void UpdateGlint()
+		{
+			const bool reading = state.phase == Phase::kReading && !state.closeAsked && !state.leaving && !state.dropped;
+			if (ScholarsHabit::Earned() && reading && Settings::One(&Settings::Values::scholarsGlint)) {
+				PageGlint::Begin();
+			} else if (!reading) {
+				PageGlint::Let();
+			}
 		}
 
 		// ---- the control hints ----
@@ -4325,7 +4753,7 @@ namespace Reader
 			return keys;
 		}
 
-		bool PlayStationButtons() { return Keys::PlayStation(static_cast<Keys::Pad>(Settings::Copy().padButtons)); }
+		bool PlayStationButtons() { return Keys::PlayStation(static_cast<Keys::Pad>(Settings::One(&Settings::Values::padButtons))); }
 
 		Pages::Key HintKey(int a_code)
 		{
@@ -4378,6 +4806,23 @@ namespace Reader
 											   [&](std::uint32_t a_key) { return Keys::MappedCode(a_device, a_key) == code; });
 		}
 
+		// The key for the light spell: the one for shouts (they can't be used meanwhile), where that turns the pages the jump key. Easy2Read's
+		// own comes first.
+		const RE::BSFixedString* LightKey(const RE::UserEvents& a_events, RE::INPUT_DEVICE a_device)
+		{
+			using Context = RE::ControlMap::InputContextID;
+			for (const auto* event : { &a_events.shout, &a_events.jump }) {
+				const auto keys = MappedKeys(*event, a_device, Context::kGameplay);
+				const bool taken = std::ranges::any_of(std::array{ &a_events.nextPage, &a_events.prevPage }, [&](const auto* a_page) {
+					return std::ranges::any_of(MappedKeys(*a_page, a_device, Context::kBook), [&](std::uint32_t a_key) { return std::ranges::contains(keys, a_key); });
+				});
+				if (!keys.empty() && !taken && !IsTextKey(a_device, *event)) {
+					return event;
+				}
+			}
+			return nullptr;
+		}
+
 		// Easy2Read's window over the book in the hands. It goes with the reading, and when another menu has the keys.
 		void UpdateText()
 		{
@@ -4407,9 +4852,8 @@ namespace Reader
 		void UpdateHints(float a_delta)
 		{
 			using Context = RE::ControlMap::InputContextID;
-			const auto settings = Settings::Copy();
 			const auto events = RE::UserEvents::GetSingleton();
-			const bool on = settings.showHints && events && !state.dropped && Held() && !state.closeAsked && !state.tome.spell;
+			const bool on = Settings::One(&Settings::Values::showHints) && events && !state.dropped && Held() && !state.closeAsked && !state.tome.spell;
 			state.hintsIn -= a_delta;
 			if (on && state.hintsIn <= 0.0f) {
 				state.hintsIn = kHintsEvery;
@@ -4451,7 +4895,7 @@ namespace Reader
 				if (state.phase == Phase::kClosed) {
 					add({ next }, "Open the book");
 				} else if (PageCount() > (state.kind == Kind::kBook ? 2 : 1)) {
-					add({ back, next }, state.kind == Kind::kNote && settings.flipNotes ? "Turn over" : "Turn the page");
+					add({ back, next }, state.kind == Kind::kNote && Settings::One(&Settings::Values::flipNotes) ? "Turn over" : "Turn the page");
 				}
 				if (state.kind == Kind::kNote && !state.metrics.wide) {
 					add({ KeyFor(events->readyWeapon, device, Context::kGameplay) }, "Change grip");
@@ -4470,6 +4914,11 @@ namespace Reader
 						look = { "RS", PlayStationButtons() ? "PS3_RS" : "360_RS" };
 					}
 					add({ look }, "Look over the page");
+				}
+				if (state.light.spell && state.phase == Phase::kReading) {
+					if (const auto* key = LightKey(*events, device)) {
+						add({ KeyFor(*key, device, Context::kGameplay) }, state.light.on ? "Put out the light" : "Light the page");
+					}
 				}
 				add({ textKey }, "Show the text");
 				add({ KeyFor(events->togglePOV, device, Context::kGameplay) }, "1st / 3rd person");
@@ -4566,13 +5015,13 @@ namespace Reader
 			if (state.phase != Phase::kWaitInventory && state.phase != Phase::kSheathe) {
 				UpdateSeat(a_delta, false);
 			}
-			const bool hurt = HurtByHit(a_delta) && Settings::Copy().dropWhenHit;
+			const bool hurt = HurtByHit(a_delta) && Settings::One(&Settings::Values::dropWhenHit);
 			if (state.phase == Phase::kFloat && (hurt || KnockedDown())) {
 				LearnTome();
 				Drop();
 				return;
 			}
-			if (hurt) {
+			if (hurt && !Undecided()) {
 				if (InHand()) {
 					Drop();
 					return;
@@ -4599,11 +5048,17 @@ namespace Reader
 					} else if (state.cameraWait += a_delta; state.cameraWait > kCameraBack || !PassingCamera()) {
 						const auto pending = state.pending;
 						const auto spell = state.tome.spell;
+						const bool tutor = state.tome.lesson != Lesson::kNone && !state.tome.asksFirst;
+						const bool asks = state.tome.asksFirst;
 						logs::info("{} read the game's way (the camera didn't come back, it is {})", BookName(pending.book), CameraId());
 						state = {};
 						if (spell) {
 							Tome::Drop();
-							Learn(pending.book, spell);
+							if (asks) {
+								AskLearning(pending.book, spell, false);
+							} else {
+								Learn(pending.book, spell, tutor);
+							}
 							return;
 						}
 						openBook(pending.description.c_str(), pending.extra, pending.ref.get().get(), pending.book, pending.pos, pending.rot, pending.scale, pending.useDefaultPos);
@@ -4765,6 +5220,18 @@ namespace Reader
 			if (!why && !OnlyGameMenus(true)) {
 				why = "another menu is open";
 			}
+			// (Spell Tutor: who may not study it is told so by the mod itself, the book stays where it is)
+			const bool tutor = SpellTutor::Ready();
+			if (const auto status = SpellTutor::Now(); !why && (status == SpellTutor::Status::kWorking || status == SpellTutor::Status::kFailed)) {
+				why = !settings.spellTutor || status == SpellTutor::Status::kFailed ? "left to Spell Tutor" : !tutor ? "Spell Tutor is still busy" : SpellTutor::Refuses(a_book, spell);
+			}
+			// (Immersive Spell Learning: what it has to say, it says over the open book)
+			const bool asks = SpellLearning::There();
+			if (!why && asks) {
+				const auto status = SpellLearning::Now();
+				const bool theirs = status != SpellLearning::Status::kOther && (status != SpellLearning::Status::kWorking || !settings.spellLearning);
+				why = theirs ? "left to Immersive Spell Learning" : SpellLearning::Busy() ? "the last tome isn't through yet" : nullptr;
+			}
 			const int school = Tome::SchoolOf(spell);
 			if (!why) {
 				Tome::Drop();
@@ -4792,6 +5259,24 @@ namespace Reader
 			}
 			state.tome.spell = spell;
 			logs::info("{}: a spell tome, {}, model {}", BookName(a_book), Tome::Name(school), state.modelPath);
+			if (tutor) {
+				auto&      tome = state.tome;
+				const auto study = SpellTutor::StudyOf(a_book, spell);
+				tome.lesson = Lesson::kStudied;
+				tome.hours = study.hours;
+				tome.studyTime = study.hours > 0.0f ? std::clamp(kStudyLeast + kStudyEachHour * (study.hours - 0.5f), kStudyLeast, kStudyMost) : 0.0f;
+				tome.known = tome.knownSeen = study.known;
+				logs::info("Spell Tutor: it takes {:.0f} minutes of the game's time, {:.1f} s in the hands{}", study.hours * 60.0f, tome.studyTime,
+					study.known >= 0.0f ? std::format(", {:.0f}% is known", study.known * 100.0f) : "");
+			}
+			if (asks) {
+				state.tome.lesson = Lesson::kStudied;
+				state.tome.asksFirst = true;
+				if (SpellLearning::Now() == SpellLearning::Status::kWorking) {
+					state.tome.known = state.tome.knownSeen = SpellLearning::Known(a_book);
+					logs::info("Immersive Spell Learning: {:.0f}% of it has been studied", state.tome.known * 100.0f);
+				}
+			}
 			ForgetKeys();
 			state.phase = Phase::kWaitInventory;
 			CloseInventoryMenus();
@@ -4801,8 +5286,21 @@ namespace Reader
 		// TESObjectBOOK::Read (SE 17439 / AE 17842): teaches the spell or the skill; true: the tome is used up
 		bool ReadBookDetour(RE::TESObjectBOOK* a_book, RE::TESObjectREFR* a_reader)
 		{
-			if (a_book && a_reader && a_reader == Player() && a_book->TeachesSpell() && OpenTome(a_book)) {
-				return false;
+			if (a_book && a_reader && a_reader == Player() && a_book->TeachesSpell()) {
+				if (OpenTome(a_book)) {
+					return false;
+				}
+				// (not in the hands: Immersive Spell Learning shows it its own way, the tome is used up all the same once the spell is learned)
+				const auto spell = a_book->GetSpell();
+				const auto settings = Settings::Copy();
+				const bool ours = settings.enabled && settings.fromInventory && settings.tomes && settings.spellLearning;
+				if (ours && spell && !a_reader->As<RE::Actor>()->HasSpell(spell) && SpellLearning::There() &&
+					SpellLearning::Now() == SpellLearning::Status::kWorking) {
+					if (!SpellLearning::Busy()) {
+						AskLearning(a_book, spell, false);
+					}
+					return false;
+				}
 			}
 			return readBook(a_book, a_reader);
 		}
@@ -4903,7 +5401,13 @@ namespace Reader
 				ImprovedCamera::Tick(a_delta);
 				func(a_this, a_delta);
 				mainThread = GetCurrentThreadId();
+				SpellTutor::Tick(a_delta);
+				SpellLearning::Tick(a_delta);
 				Update(a_delta);
+				TellClosed();
+				ScholarsHabit::Tick(a_delta);
+				UpdateGlint();
+				WatchGiven(a_delta);
 				Idles::Tick(OnlyReading(), state.legsWeight > 0.5f && !state.seated);
 				UpdateText();
 				if (!Active() && animationsRequested.exchange(false)) {
@@ -4917,8 +5421,12 @@ namespace Reader
 				Falling::Tick(a_delta);
 				Pages::Tick();
 				UpdateHandOver(a_delta);
-				KeepStand((Active() && (!state.dropped || state.handed.on)) || Tome::Busy());
+				KeepStand((Active() && (!state.dropped || state.handed.on)) || Tome::Busy() || BookLight::Busy() || PageGlint::Busy());
 				Tome::Tick(a_delta, stand.get());
+				if (BookLight::Busy()) {
+					BookLight::Tick(a_delta, stand.get(), Settings::One(&Settings::Values::lightPower));
+				}
+				PageGlint::Tick(a_delta, stand.get());
 				FadeHud(a_delta);
 				HudMode::Tick();
 				Overlays::Tick();
@@ -5244,7 +5752,7 @@ namespace Reader
 				}
 				return (pad && (a_code == Keys::kPadLT || a_code == Keys::kPadRT)) ||
 				       std::ranges::any_of(std::array{ &a_events.nextPage, &a_events.prevPage }, [&](const auto* a_key) { return MatchesMapped(a_button, *a_key, Context::kBook); }) ||
-				       std::ranges::any_of(std::array{ &a_events.readyWeapon, &a_events.togglePOV, &a_events.sneak, &a_events.activate, &a_events.quicksave, &a_events.quickload },
+				       std::ranges::any_of(std::array{ &a_events.readyWeapon, &a_events.togglePOV, &a_events.sneak, &a_events.activate, &a_events.shout, &a_events.quicksave, &a_events.quickload },
 						   [&](const auto* a_key) { return MatchesMapped(a_button, *a_key, Context::kGameplay); });
 			}
 			if (device == RE::INPUT_DEVICE::kMouse && (id == RE::BSWin32MouseDevice::Key::kWheelUp || id == RE::BSWin32MouseDevice::Key::kWheelDown)) {
@@ -5278,6 +5786,12 @@ namespace Reader
 			if (MatchesMapped(a_button, a_events.readyWeapon, Context::kGameplay)) {
 				if (down && reading && state.kind == Kind::kNote) {
 					gripRequested = true;
+				}
+				return true;
+			}
+			if (const auto* key = state.light.spell ? LightKey(a_events, device) : nullptr; key && MatchesMapped(a_button, *key, Context::kGameplay)) {
+				if (down && reading) {
+					lightRequested = true;
 				}
 				return true;
 			}
@@ -5442,6 +5956,9 @@ namespace Reader
 
 			RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
 			{
+				if (a_event) {
+					SpellLearning::MenuChanged(a_event->menuName);
+				}
 				if (!a_event || !a_event->opening) {
 					return RE::BSEventNotifyControl::kContinue;
 				}
@@ -5515,6 +6032,7 @@ namespace Reader
 		Hook::Attach(readBook, &ReadBookDetour, REL::RelocationID(17439, 17842), "the reading of spell tomes");
 		Hook::Attach(addMessage, &AddMessageDetour, REL::RelocationID(13530, 13631), "the menu messages");
 		Hook::Attach(specialIdles, &SpecialIdlesDetour, REL::RelocationID(38308, 39281), "the random idles");
+		BookEvents::Install();
 		OtherTexts::Install();
 		FieldOfView::Install(WantedView);
 	}
@@ -5567,9 +6085,15 @@ namespace Reader
 
 	void Reset()
 	{
+		SpellTutor::Reset();
+		SpellLearning::Reset();
+		BookEvents::Forget();
+		ScholarsHabit::Reset();
 		EasyText::Close();
 		Tome::Drop();
 		KeepStand(false);
+		BookLight::Drop();
+		PageGlint::Drop();
 		ImprovedCamera::ShowBody();
 		if (Active()) {
 			logs::info("Reading dropped (game load)");
@@ -5584,6 +6108,7 @@ namespace Reader
 			Detach(state.second);
 			RestoreControls();
 		}
+		given = {};
 		HideHud(false, true);
 		Camera::Reset();
 		state = {};
@@ -5600,6 +6125,24 @@ namespace Reader
 		pageRequested = 0;
 		openRequested = false;
 		gripRequested = false;
+		lightRequested = false;
+	}
+
+	// (the game saves which controls are on: the reading takes them again in the next frame)
+	void BeforeSave()
+	{
+		if (Active() && !state.disabledControls.empty()) {
+			MenuOver();
+		}
+	}
+
+	// (a game saved while they were off, by an older version or after such a dialogue)
+	void AfterLoad()
+	{
+		given = { 0, kWatchGiven };
+		for (const auto flag : kHeldControls) {
+			given.flags |= static_cast<std::uint32_t>(flag);
+		}
 	}
 
 	void ReadAnimations() { animationsRequested = true; }

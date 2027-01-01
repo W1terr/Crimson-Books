@@ -131,6 +131,7 @@ namespace Typeset
 		float       top{ 0.0f };       // the first line moves down by it
 		std::string font{ "$SkyrimBooks" };
 		float       size{ 22.0f };
+		std::uint32_t color{ 0xFF000000 };  // R, G, B, A from the low byte
 	};
 
 	using LoadImage = std::function<std::shared_ptr<const Picture::Image>(const std::string&)>;

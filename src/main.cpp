@@ -1,10 +1,14 @@
 #include "Camera.h"
+#include "Compatibility.h"
 #include "EasyText.h"
 #include "Menu.h"
 #include "Overlays.h"
 #include "Reader.h"
+#include "ScholarsHabit.h"
 #include "Settings.h"
 #include "SmoothCam.h"
+#include "SpellLearning.h"
+#include "SpellTutor.h"
 
 namespace
 {
@@ -28,8 +32,17 @@ namespace
 			logs::info("Start: the game's data is loaded");
 			Reader::OnDataLoaded();
 			EasyText::Register();
+			SpellTutor::Install();
+			SpellLearning::Install();
+			ScholarsHabit::Install();
+			Compatibility::Install();
 			Menu::Register();
 			logs::info("Start: done");
+			break;
+		case SKSE::MessagingInterface::kSaveGame:
+			Reader::BeforeSave();
+			SpellTutor::BeforeSave();
+			SpellLearning::BeforeSave();
 			break;
 		case SKSE::MessagingInterface::kPreLoadGame:
 			Reader::Reset();
@@ -39,6 +52,7 @@ namespace
 			SKSE::GetTaskInterface()->AddTask(Camera::InstallLateHook);  // after SmoothCam hooked the camera
 			break;
 		case SKSE::MessagingInterface::kPostLoadGame:
+			Reader::AfterLoad();
 			SKSE::GetTaskInterface()->AddTask(Camera::InstallLateHook);
 			break;
 		default:

@@ -36,6 +36,18 @@ namespace Hook
 			return 0;
 		}
 
+		// ... and whose it is in the end (over the small jumps in memory of its own that most hooks go by)
+		std::string OwnerOf(std::uintptr_t a_code)
+		{
+			for (int i = 0; i < 8 && a_code; ++i) {
+				if (const auto module = ModuleOf(reinterpret_cast<const void*>(a_code))) {
+					return NameOf(module);
+				}
+				a_code = JumpsTo(a_code);
+			}
+			return "?";
+		}
+
 		// Moves the function's first instructions to a_to, as many as a far jump covers: 0 if one of them can't be moved.
 		// a_near: where the first instruction behind a near jump starts
 		std::size_t Move(std::uintptr_t a_function, std::byte* a_to, std::size_t& a_near)
@@ -116,7 +128,7 @@ namespace Hook
 		std::memcpy(patch.data() + 1, &nearDistance, sizeof(nearDistance));
 		REL::safe_write(a_function, patch.data(), rest);
 		FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(a_function), rest);
-		logs::info("Hooked {}{}", a_name, hooked ? " (another mod's hook is there too)" : "");
+		logs::info("Hooked {}{}", a_name, hooked ? std::format(" (the hook of {} was there, it goes on working)", OwnerOf(original)) : "");
 		return true;
 	}
 

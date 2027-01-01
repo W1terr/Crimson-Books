@@ -28,6 +28,10 @@ NoteNext, NoteNextBack  a long letter, read on its front, on its back: the free 
                         behind the other one (the way back is the same backwards)
 MapOut, MapRead, MapIn  a wide fishing map in both hands: taken out, read (one pose), put away
 TomeFloat               a spell tome: the hands let the open book go and it floats; it falls apart from 1.35 to 3.35 s
+BookLight               a light spell: the right hand turns its palm up (the magic is there from 0.4 s), passes over the pages (they
+                        are lit from 1.1 s), goes back (the magic is gone at 2.3 s)
+NoteLight, NoteLightBack  the same with the free hand, a letter read from its front, from its back
+MapLight                the same over a wide fishing map
 BookClose               the book is closed
 BookIn, NoteIn          put away
 BookGripThin,           the hands on a thin and on a thick book. Four poses, one second apart: an ordinary book open,

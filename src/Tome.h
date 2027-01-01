@@ -26,6 +26,8 @@ namespace Tome
 	// How bright its light is and how much of the book is gone, both 0..1.
 	void Set(float a_glow, float a_gone);
 
+	void Spoil();  // its light is out for good: what is left falls apart as ashes
+
 	// The Reader is done with it. What is still in the air goes by itself; a book that was falling apart does so to the end.
 	void Let();
 	void Drop();  // everything at once

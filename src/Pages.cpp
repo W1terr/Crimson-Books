@@ -1,7 +1,9 @@
 #include "Pages.h"
 
+#include "ConvenientReading.h"
 #include "Dissolve.h"
 #include "Lang.h"
+#include "Settings.h"
 #include "SystemFont.h"
 
 #include "Picture.h"
@@ -221,6 +223,13 @@ namespace Pages
 				setting.width = 400.0f;
 				setting.left = 20.0f;
 				setting.top = 10.0f;
+			}
+			if (Settings::One(&Settings::Values::convenientReading)) {
+				if (const auto look = ConvenientReading::Read()) {
+					setting.size = next->book.note ? look->note : look->book;
+					setting.color = look->ink;
+					logs::debug("Pages: font size {} and ink of Convenient Reading UI", setting.size);
+				}
 			}
 			const auto text = Typeset::Decode(next->book.text, language);
 			fonts.other = SystemFont::For(text, language);

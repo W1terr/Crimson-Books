@@ -301,7 +301,7 @@ namespace Typeset
 		Text Parse(std::u32string_view a_text, const Setting& a_setting, const Fonts& a_fonts, const LoadImage& a_load)
 		{
 			Text text;
-			text.styles.push_back({ a_fonts.Find(a_setting.font), a_setting.size });
+			text.styles.push_back({ a_fonts.Find(a_setting.font), a_setting.size, a_setting.color });
 			std::vector<Style> opened;  // <font> inside <font>
 			Style              style = text.styles.front();
 			Align              align = Align::kLeft;

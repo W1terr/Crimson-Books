@@ -4,6 +4,7 @@
 #include "BodyMath.h"
 #include "MathUtil.h"
 #include "Motion.h"
+#include "SkinNodes.h"
 #include "SkinSlots.h"
 
 namespace Body
@@ -208,7 +209,7 @@ namespace Body
 		// For each bone name, the node the skinned meshes follow (the one most skin slots point at). A mesh can carry
 		// nodes named like skeleton bones (rigid parts of armor); the first node by that name may be one of those,
 		// and posing it moves nothing you see.
-		std::unordered_map<std::string, NiAVObject*> SkinBones(NiAVObject* a_root)
+		std::unordered_map<std::string, NiAVObject*> SkinBones(NiAVObject* a_root, const SkinNodes& a_nodes)
 		{
 			std::unordered_map<std::string, std::unordered_map<NiAVObject*, int>> counts;
 			RE::BSVisit::TraverseScenegraphGeometries(a_root, [&](RE::BSGeometry* a_geometry) {
@@ -218,7 +219,7 @@ namespace Body
 				}
 				const std::uint32_t count = skin->skinData->GetBoneCount();
 				for (std::uint32_t i = 0; i < count; ++i) {
-					if (auto* bone = skin->bones[i]; bone && !bone->name.empty()) {
+					if (auto* bone = skin->bones[i]; a_nodes.Has(bone) && !bone->name.empty()) {
 						++counts[bone->name.c_str()][bone];
 					}
 				}
@@ -356,7 +357,7 @@ namespace Body
 			return nullptr;
 		}
 
-		void FindRedirects()
+		void FindRedirects(const SkinNodes& a_nodes)
 		{
 			std::size_t meshes = 0;
 			std::size_t joints = 0;
@@ -402,7 +403,7 @@ namespace Body
 					std::uint32_t  nearest = count;
 					float          best = 1e30f;
 					for (std::uint32_t j = 0; j < count; ++j) {
-						if (!skin->bones[j]) {
+						if (!a_nodes.Has(skin->bones[j])) {
 							continue;
 						}
 						const float distance = Length(data->GetBoneDataSkinToBone(j).Invert().translate - bind);
@@ -875,7 +876,8 @@ namespace Body
 		state.root.reset(root);
 		auto*      base = a_player->GetActorBase();
 		const bool female = base && base->GetSex() == RE::SEX::kFemale;
-		skinBones = SkinBones(root);
+		const SkinNodes nodes(root);
+		skinBones = SkinBones(root, nodes);
 		if (!SetupArm(kLeft, female) || !SetupArm(kRight, female)) {
 			skinBones.clear();
 			Release();
@@ -892,7 +894,7 @@ namespace Body
 		}
 		skinBones.clear();
 		FindClipBones();
-		FindRedirects();
+		FindRedirects(nodes);
 		state.scale = root->world.scale > 0.0f ? root->world.scale : 1.0f;
 		state.meshes = 0;
 		state.meshesChanged = false;

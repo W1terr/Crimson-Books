@@ -8,6 +8,9 @@ namespace EasyText
 
 	void Register();  // the game's data is loaded: our menu it is drawn in
 
+	bool There();  // installed; any thread
+	bool Works();  // ... and nothing was wrong with it so far
+
 	bool          Ready();                       // when a reading starts: is it there, and which keys does it have now
 	std::uint32_t Key(RE::INPUT_DEVICE a_device);  // as the game's button events have it, 0 = none
 

@@ -87,11 +87,13 @@ namespace HudMode
 		};
 		constexpr auto kSource = "CrimsonBooks";  // (short: no heap string goes to the other DLL)
 
+		constexpr auto kSelection = L"BetterThirdPersonSelection.dll";
+
 		SelectionAPI* Selection()
 		{
 			static SelectionAPI* const api = [] {
 				using Request = void* (*)(int);
-				const auto module = GetModuleHandleW(L"BetterThirdPersonSelection.dll");
+				const auto module = GetModuleHandleW(kSelection);
 				const auto request = module ? reinterpret_cast<Request>(GetProcAddress(module, "RequestPluginAPI")) : nullptr;
 				return request ? static_cast<SelectionAPI*>(request(0)) : nullptr;
 			}();
@@ -125,6 +127,11 @@ namespace HudMode
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 	}
+
+	bool SelectionThere() { return GetModuleHandleW(kSelection) != nullptr; }
+
+	// (only asked when something is read: it may not be ready before)
+	bool SelectionWorks() { return SelectionThere() && GetProcAddress(GetModuleHandleW(kSelection), "RequestPluginAPI"); }
 
 	void Install()
 	{

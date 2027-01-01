@@ -45,6 +45,8 @@ namespace Settings
 			a_fn("leftHand", a_v.leftHand);
 			a_fn("animationSpeed", a_v.animationSpeed);
 			a_fn("flipNotes", a_v.flipNotes);
+			a_fn("lightSpell", a_v.lightSpell);
+			a_fn("lightPower", a_v.lightPower);
 			a_fn("putBack", a_v.putBack);
 			a_fn("showHints", a_v.showHints);
 			a_fn("hintHeight", a_v.hintHeight);
@@ -52,6 +54,11 @@ namespace Settings
 			a_fn("padButtons", a_v.padButtons);
 			a_fn("dropWhenHit", a_v.dropWhenHit);
 			a_fn("readyWeapons", a_v.readyWeapons);
+			a_fn("spellTutor", a_v.spellTutor);
+			a_fn("spellLearning", a_v.spellLearning);
+			a_fn("convenientReading", a_v.convenientReading);
+			a_fn("scholarsHabit", a_v.scholarsHabit);
+			a_fn("scholarsGlint", a_v.scholarsGlint);
 			a_fn("language", a_v.language);
 			a_fn("debugLog", a_v.debugLog);
 		}
@@ -71,6 +78,7 @@ namespace Settings
 				*height = Step(*height, 1.0f, -60.0f, 60.0f);
 			}
 			a_v.animationSpeed = Step(a_v.animationSpeed, 0.05f, 0.3f, 3.0f);
+			a_v.lightPower = Step(a_v.lightPower, 0.05f, 0.2f, 2.0f);
 		}
 
 		// floats written as the menu shows them (0.65, not 0.6500000357627869)

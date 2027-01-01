@@ -12,6 +12,8 @@ namespace EasyText
 		constexpr auto        kModule = L"Easy2Read.dll";
 		constexpr std::size_t kPostDisplay = 0x06;
 
+		std::atomic<int> told{ -1 };  // whether it can be used (-1: not looked at yet)
+
 		using Display = void (*)(RE::IMenu*);
 		using GetDescription_t = void(RE::TESDescription*, RE::BSString&, RE::TESForm*, std::uint32_t);
 
@@ -201,9 +203,11 @@ namespace EasyText
 		}
 	}
 
+	bool There() { return GetModuleHandleW(kModule) != nullptr; }
+	bool Works() { return display && getDescription && told != 0; }
+
 	bool Ready()
 	{
-		static int told = -1;
 		menuSink = nullptr;
 		inputSink = nullptr;
 		keyboardKey = 0;
@@ -219,7 +223,7 @@ namespace EasyText
 		if (ready) {
 			ReadKeys();
 		}
-		if (std::exchange(told, ready) != static_cast<int>(ready)) {
+		if (told.exchange(ready) != static_cast<int>(ready)) {
 			if (ready) {
 				logs::info("Easy2Read is there: key {}, gamepad 0x{:X} (0: none) show its text while something is read", keyboardKey.load(), padKey.load());
 			} else {
